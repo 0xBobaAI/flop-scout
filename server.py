@@ -45,6 +45,7 @@ import members
 import netcfg
 import openai_gw
 import pricing
+import direct_probe
 import probes
 import sessions
 import src_router as router
@@ -155,6 +156,9 @@ with db_lock:
     db.commit()
 
 sessions.init(db, db_lock)
+with db_lock:
+    db.execute(direct_probe.SCHEMA)
+    db.commit()
 probes.init(db, db_lock)
 members.init(db, db_lock)
 def _feed_router() -> None:
@@ -164,6 +168,19 @@ def _feed_router() -> None:
     # 30 sessions is enough for a network-wide prior; Testnet opened with ~140.
     if net['independent_settle_rate'] is not None and net['independent_sessions'] >= 30:
         router.PRIOR_RATE = net['independent_settle_rate']
+    # Scout's own direct paid sessions (7 days) are the router's local signal.
+    with db_lock:
+        try:
+            rows = db.execute("select miner, count(*), sum(ok), sum(case when ok=1 then wall_s else 0 end), max(ts) "
+                              "from direct_probes where ts > ? group by miner", (time.time() - 7 * 86400,)).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+    for miner, n, ok, lat, last in rows:
+        lo = router.STATE._local[miner]
+        # Wall time covers channel open and on-chain settlement (~200 s), not
+        # generation; the router's latency factor is for chat turns, so a
+        # settled direct session counts as ordinary latency.
+        lo.update(calls=n, ok=ok or 0, sum_lat=45.0 * n, last_seen=last)
 
 
 _session_syncer = sessions.Syncer(client, db, db_lock, every=int(os.getenv('SESSION_SYNC_S', '300')),
@@ -1237,6 +1254,22 @@ async def miner_explorer():
         perf[miner] = {'calls': calls, 'ok': ok or 0,
                        'latency': round(lat, 1) if lat else None,
                        'spend': round(spend or 0, 2), 'last_seen': last}
+    # Scout's direct Testnet sessions count as requests through Scout too.
+    with db_lock:
+        try:
+            drows = db.execute(
+                "select miner, count(*), sum(ok), avg(case when ok=1 then wall_s end), "
+                "sum(coalesce(miner_paid_flop, case when ok=1 then escrow_flop else 0 end)), max(ts) "
+                "from direct_probes group by miner").fetchall()
+        except sqlite3.OperationalError:
+            drows = []
+    for miner, calls, ok, lat, spend, last in drows:
+        pf = perf.setdefault(miner, {'calls': 0, 'ok': 0, 'latency': None, 'spend': 0, 'last_seen': 0})
+        pf['calls'] += calls
+        pf['ok'] += ok or 0
+        pf['latency'] = pf['latency'] or (round(lat, 1) if lat else None)
+        pf['spend'] = round((pf['spend'] or 0) + (spend or 0), 4)
+        pf['last_seen'] = max(pf['last_seen'] or 0, last or 0)
 
     # History now comes from individual explorer sessions (sessions.py): it
     # reaches back as far as the explorer does, anyone can recompute it, and it
@@ -1473,6 +1506,18 @@ def sessions_miner(address: str, window: int = 604800, points: int = 96):
         raise HTTPException(404, {'error': 'no_sessions', 'message': str(e)})
     cf = sessions.coverage(db, db_lock)['contiguous_from']
     return {**out, 'window_covered': bool(cf and cf <= time.time() - out['window_s']), 'covered_from': cf}
+
+
+@app.get('/api/probes/direct')
+def direct_probes_state(window: int = 7 * 86400):
+    """Scout's direct paid sessions on FLOP Testnet: one verified turn to a named miner.
+
+    Endpoints come from public miner-signed catalogs; each session pays the whole
+    escrow to the miner. Capped per day and funded by faucet claims.
+    """
+    window = max(3600, min(window, 30 * 86400))
+    with db_lock:
+        return direct_probe.summary(db, window)
 
 
 @app.get('/api/probes')

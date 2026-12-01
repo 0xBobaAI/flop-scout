@@ -1,8 +1,8 @@
 [Unit]
-Description=Claim Testnet FLOP for Scout every 6h (faucet: 10 FLOP / wallet / 24h)
+Description=Claim Testnet FLOP for Scout every 2h (faucet: 1 FLOP first, then 10 FLOP refills after spend, 24h)
 
 [Timer]
-OnCalendar=*-*-* 00/6:17:00
+OnCalendar=*-*-* 00/2:17:00
 RandomizedDelaySec=600
 Persistent=true
 

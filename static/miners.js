@@ -240,11 +240,11 @@ function renderLeader() {
   const el = $('leader');
   const top = DATA.miners.filter(m => m.calls > 0).sort((a, b) => b.calls - a.calls).slice(0, 25);
   if (!top.length) {
-    el.innerHTML = '<div class="empty compact"><h2>No requests through Scout yet.</h2><p>Scout\'s own requests and probes resume when the FLOP testnet opens.</p></div>';
+    el.innerHTML = '<div class="empty compact"><h2>No requests through Scout yet.</h2><p>Scout runs a few direct paid sessions per day; results appear here.</p></div>';
     return;
   }
   el.innerHTML = `<div class="table-wrap"><table class="ltable">
-    <thead><tr><th>Miner</th><th>Requests</th><th>Success</th><th>Avg latency</th><th>FLOP spent</th></tr></thead>
+    <thead><tr><th>Miner</th><th>Requests</th><th>Success</th><th>Avg time ${tip('Direct sessions: open channel, verified turn and on-chain settlement, end to end.')}</th><th>FLOP spent</th></tr></thead>
     <tbody>${top.map(m => `<tr>
       <td><a class="mono" href="${EXPLORER}/account/${esc(m.address)}" target="_blank" rel="noopener">${esc(short(m.address))}</a></td>
       <td class="mono">${m.calls}</td><td>${rateCell(m.success_rate)}</td>

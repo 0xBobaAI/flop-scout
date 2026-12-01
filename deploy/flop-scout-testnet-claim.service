@@ -3,8 +3,10 @@ Description=Flop Scout — claim Testnet FLOP for Scout's own wallet
 
 [Service]
 Type=oneshot
+# root: the wallet file /etc/flop-scout-testnet-wallet.json is root-only (600).
 User=root
 WorkingDirectory=/opt/flop-scout
+Environment=DATA_DIR=/opt/flop-scout/data
 ExecStart=/opt/flop-scout/.venv/bin/python testnet_claim.py
 StandardOutput=journal
 StandardError=journal

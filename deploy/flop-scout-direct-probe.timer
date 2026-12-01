@@ -1,0 +1,10 @@
+[Unit]
+Description=Direct FLOP Testnet sessions: every 6h (the script enforces the daily cap and balance floor)
+
+[Timer]
+OnCalendar=*-*-* 01/6:41:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

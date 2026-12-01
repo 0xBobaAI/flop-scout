@@ -1,0 +1,17 @@
+[Unit]
+Description=Flop Scout — one direct paid session to a FLOP Testnet miner
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=flop
+Group=flop
+WorkingDirectory=/opt/flop-scout
+EnvironmentFile=-/etc/flop-scout.env
+Environment=DATA_DIR=/opt/flop-scout/data
+ExecStart=/opt/flop-scout/.venv/bin/python direct_probe.py run
+ExecStartPost=/bin/sleep 30
+ExecStartPost=/opt/flop-scout/.venv/bin/python direct_probe.py reconcile
+TimeoutStartSec=600
+StandardOutput=journal
+StandardError=journal
