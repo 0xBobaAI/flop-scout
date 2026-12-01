@@ -41,6 +41,7 @@ CLI_USER = os.getenv('FLOP_CLI_USER', 'flopcli')
 
 ADDRESS = os.getenv('SCOUT_TESTNET_ADDRESS', '5E7RcWCsFXe7SC2nVJebJDEy18wXmL3ktY2CFttofbCJJBHS')
 RPC = os.getenv('FLOP_TESTNET_RPC_URL', 'https://testnet.flop.network')
+GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'
 EXPLORER_API = 'https://testnet.flopscan.io/api'
 CATALOGS = [u.strip().rstrip('/') for u in
             os.getenv('DIRECT_PROBE_CATALOGS', 'https://flop.tensormesh.app').split(',') if u.strip()]
@@ -72,6 +73,20 @@ def db():
     con.execute(SCHEMA)
     con.execute('create index if not exists direct_probes_ts on direct_probes(ts)')
     return con
+
+
+def rpc_up(c: httpx.Client) -> bool:
+    """The CLI needs the public RPC; when it is down the run is skipped, not blamed on a miner."""
+    try:
+        r = c.post(RPC, json={'jsonrpc': '2.0', 'id': 1, 'method': 'chain_getBlockHash', 'params': [0]}, timeout=12)
+        return r.status_code == 200 and r.json().get('result') == GENESIS
+    except Exception:
+        return False
+
+
+# Failures that say nothing about the miner: the chain, the RPC or our wallet.
+INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'disconnected from wss',
+                'ECONNREFUSED', 'ETIMEDOUT', 'genesis', 'Insufficient', 'balance', 'nonce', 'Priority is too low')
 
 
 def balance_flop(c: httpx.Client) -> float:
@@ -146,6 +161,9 @@ def cmd_run() -> int:
         print(f'daily cap reached ({used}/{PER_DAY})')
         return 0
     with httpx.Client(headers=UA, timeout=25) as c:
+        if not rpc_up(c):
+            print('public Testnet RPC is not answering; skip (nothing spent)')
+            return 0
         try:
             bal = balance_flop(c)
         except Exception as e:
@@ -163,6 +181,12 @@ def cmd_run() -> int:
     print(f"probe {m['miner'][:10]} {m['endpoint']} {m['model']} escrow {escrow:g} (balance {bal:.4f})")
     res, wall = run_session(m, escrow)
     ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
+    msg = f"{res.get('code') or ''} {res.get('message') or ''}"
+    if not ok and not res.get('channel') and any(k in msg for k in INFRA_ERRORS):
+        # No channel was opened and the cause is on our side of the wire: do
+        # not record it against the miner.
+        print(f'infra failure, not recorded: {msg[:200]}')
+        return 0
     reply = (res.get('reply') or '').strip()
     correct = int(EXPECT in reply) if reply else None
     chan = res.get('channel')
