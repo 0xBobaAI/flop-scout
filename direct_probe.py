@@ -46,7 +46,7 @@ EXPLORER_API = 'https://testnet.flopscan.io/api'
 CATALOGS = [u.strip().rstrip('/') for u in
             os.getenv('DIRECT_PROBE_CATALOGS', 'https://flop.tensormesh.app').split(',') if u.strip()]
 
-PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '4'))
+PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '10'))
 MAX_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '0.9'))
 FEE_RESERVE = 0.05          # fees per session measured at ~0.012 FLOP
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '96'))

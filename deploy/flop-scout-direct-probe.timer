@@ -1,9 +1,9 @@
 [Unit]
-Description=Direct FLOP Testnet sessions: every 6h (the script enforces the daily cap and balance floor)
+Description=Direct FLOP Testnet sessions: every 2h (the script enforces the daily cap and balance floor)
 
 [Timer]
-OnCalendar=*-*-* 01/6:41:00
-RandomizedDelaySec=900
+OnCalendar=*-*-* 00/2:41:00
+RandomizedDelaySec=600
 Persistent=true
 
 [Install]
