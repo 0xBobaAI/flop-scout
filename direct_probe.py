@@ -50,6 +50,10 @@ GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'
 EXPLORER_API = 'https://testnet.flopscan.io/api'
 CATALOGS = [u.strip().rstrip('/') for u in
             os.getenv('DIRECT_PROBE_CATALOGS', 'https://flop.tensormesh.app').split(',') if u.strip()]
+MINER_RELAYS = [u.strip().rstrip('/') for u in
+                os.getenv('DIRECT_PROBE_RELAYS', 'https://chat.flop.network').split(',') if u.strip()]
+MAILBOX_URL = os.getenv('FLOP_TESTNET_MAILBOX_URL', 'https://mailbox.testnet.flop.network').rstrip('/')
+RELAY_PROBE_ESCROW = float(os.getenv('DIRECT_PROBE_RELAY_FLOP', '0.05'))
 
 PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '10'))
 MAX_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '4.0'))
@@ -167,6 +171,49 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
             print(f'catalog {cat}: {type(e).__name__}: {str(e)[:120]}')
         if not added and picked and picked['minEscrowFlop'] <= cap:
             out.append(picked)
+
+    # Official FLOP miner relay (e.g. chat.flop.network/api/miner-relay) paired
+    # with signed offers on mailbox.testnet.flop.network: accepts small escrows
+    # (~0.01-0.05 FLOP) even when external operators gate higher due to fee spikes.
+    now_ms = time.time() * 1000
+    for rel in MINER_RELAYS:
+        try:
+            rr = c.get(f'{rel}/api/miner-relay', timeout=20)
+            rr.raise_for_status()
+            routes = rr.json().get('data', [])
+        except Exception as e:
+            print(f'relay {rel}: {type(e).__name__}: {str(e)[:120]}')
+            continue
+        seen_pair = {(x['miner'], x.get('model')) for x in out}
+        for rt in routes:
+            miner = rt.get('miner')
+            model = rt.get('model')
+            if not miner or not model or (rt.get('expiresAt') or 0) <= now_ms + 30_000:
+                continue
+            if (miner, model) in seen_pair:
+                continue
+            try:
+                ofr = c.get(f'{MAILBOX_URL}/api/session-offers', params={'miner': miner}, timeout=12)
+                offers = ofr.json().get('data', []) if ofr.status_code == 200 else []
+            except Exception:
+                offers = []
+            if not offers:
+                continue
+            min_raw = min((int((z.get('offer') or {}).get('minEscrow') or 10**22) for z in offers), default=10**22)
+            req_min = max(min_raw / 1e18, min(RELAY_PROBE_ESCROW, cap))
+            if req_min > cap:
+                continue
+            out.append({
+                'miner': miner,
+                'endpoint': f'{rel}/api/miner-session/{miner}',
+                'model': model,
+                'ready': True,
+                'minEscrowFlop': round(req_min, 4),
+                'catalog': MAILBOX_URL,
+                'via': 'offer',
+                'picked': False,
+            })
+            seen_pair.add((miner, model))
     return out
 
 
@@ -191,8 +238,9 @@ def run_session(m: dict, escrow: float) -> tuple[dict, float]:
     # The wrapper (root-owned, deploy/flop-cli-session.sh) reads the keystore
     # password itself, so this process (user flop) never sees it. sudoers lets
     # flop run exactly that wrapper as flopcli, nothing else.
+    via = m.get('via') or 'auto'
     cmd = ['sudo', '-n', '-u', CLI_USER, str(WRAPPER), m['catalog'],
-           '--via', 'auto', '--max-flop', f'{escrow:g}', '--max-tokens', str(MAX_TOKENS),
+           '--via', via, '--max-flop', f'{escrow:g}', '--max-tokens', str(MAX_TOKENS),
            '--max-duration', '1200', '--miner', m['miner'], '--endpoint', m['endpoint'],
            '--model', m['model'], '--prompt', PROMPT]
     t0 = time.time()
@@ -396,8 +444,9 @@ def summary(con, window_s: int = 7 * 86400) -> dict:
                       'from direct_probes where ts > ?', (since,)).fetchone()
     return {'window_s': window_s, 'sessions': tot[0] or 0, 'ok': tot[1] or 0,
             'flop_spent': round(tot[2] or 0, 4), 'miners': miners, 'recent': recent,
-            'policy': {'per_day': PER_DAY, 'max_escrow_flop': MAX_FLOP, 'max_tokens': MAX_TOKENS,
-                       'timeout_s': TIMEOUT_S, 'prompt': PROMPT, 'catalogs': CATALOGS, 'wallet': ADDRESS,
+            'policy': {'per_day': PER_DAY, 'max_escrow_flop': MAX_FLOP, 'relay_escrow_flop': RELAY_PROBE_ESCROW,
+                       'max_tokens': MAX_TOKENS, 'timeout_s': TIMEOUT_S, 'prompt': PROMPT,
+                       'catalogs': CATALOGS, 'relays': MINER_RELAYS, 'wallet': ADDRESS,
                        'note': 'Direct paid sessions to named miners, verified by the official FLOP SDK. '
                                'Measurement only: capped per day, paused during chain fee spikes, '
                                'expired channels auto-refunded, funded by faucet claims.'}}
