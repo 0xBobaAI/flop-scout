@@ -162,26 +162,35 @@ def balance_flop(c: httpx.Client) -> float:
 def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float]:
     """Compute `(daily_target_flop, session_escrow_flop)` from live balance.
 
-    - Normal agent lane (<= 20 FLOP balance): burn ~11 FLOP/24h in ~2.0-3.5 FLOP
-      sessions across multiple miners; burn any small remainder (>= 0.05 FLOP)
-      so the wallet spends the full 10 FLOP daily grant and unlocks refills.
-    - High balance (> 20 FLOP, e.g. 500-2000 FLOP/week linked grant): scale
+    - Regular agent lane (<= 20 FLOP balance): spend EVERY spendable FLOP on the
+      wallet without waiting on a synthetic 24h cap — the faucet itself caps
+      refills at 10 FLOP per rolling 24h, so burning down to fee reserve keeps
+      the wallet immediately ready for the next refill and never leaves FLOP
+      sitting idle.
+    - Large balance (> 20 FLOP, e.g. 500-2000 FLOP/week linked grant): scale
       daily target to `spendable / 5.5` so the full weekly grant is spent evenly
       within ~5.5 days in 3.5-20 FLOP sessions across diverse miners.
     """
+    if spendable < DUST_MIN_FLOP:
+        return 0.0, 0.0
+
     if DAILY_TARGET_OVERRIDE > 0:
         daily_target = DAILY_TARGET_OVERRIDE
+        remaining_today = max(0.0, daily_target - spent_24h)
+        if remaining_today < DUST_MIN_FLOP:
+            return daily_target, 0.0
+        room = min(spendable, remaining_today)
     elif spendable > 20.0:
         daily_target = round(max(15.0, spendable / 5.5), 2)
+        remaining_today = max(0.0, daily_target - spent_24h)
+        if remaining_today < DUST_MIN_FLOP:
+            return daily_target, 0.0
+        room = min(spendable, remaining_today)
     else:
-        daily_target = 11.0
+        # Never pause while spendable FLOP sits on the wallet.
+        daily_target = round(spent_24h + spendable, 2)
+        room = spendable
 
-    remaining_today = max(0.0, daily_target - spent_24h)
-    if spendable <= 20.0 and remaining_today < DUST_MIN_FLOP:
-        return daily_target, 0.0
-
-    # Budget available for this single session.
-    room = min(spendable, remaining_today if remaining_today >= DUST_MIN_FLOP else spendable)
     if room < DUST_MIN_FLOP:
         return daily_target, 0.0
 

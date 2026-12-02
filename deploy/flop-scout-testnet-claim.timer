@@ -1,10 +1,10 @@
 [Unit]
-Description=Claim Testnet FLOP for Scout every 60m (respects Retry-After and spend-gated 24h refills)
+Description=Claim Testnet FLOP for Scout every 25m (respects Retry-After and spend-gated 24h refills)
 
 [Timer]
-OnBootSec=5min
-OnUnitInactiveSec=60min
-RandomizedDelaySec=180
+OnBootSec=4min
+OnUnitInactiveSec=25min
+RandomizedDelaySec=120
 Persistent=true
 
 [Install]
