@@ -58,12 +58,12 @@ RELAY_PROBE_ESCROW = float(os.getenv('DIRECT_PROBE_RELAY_FLOP', '0.05'))
 PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '10'))
 MAX_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '4.0'))
 FEE_RESERVE = 0.08          # fees per session ~0.012-0.04 FLOP depending on chain fee multiplier
-MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '96'))
+MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
 FAIL_COOLDOWN_S = 6 * 3600  # a miner that failed is not retried for 6h
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))  # open -> turn -> DA -> settle under load
 
 # A factual prompt whose answer can be checked, so a reply is more than "some text".
-PROMPT = ('Answer with only the number, no words: what is 17 multiplied by 23?')
+PROMPT = ('/no_think\nReply with ONLY the integer 17 * 23 (three digits, no words, no steps):')
 EXPECT = '391'
 
 UA = {'User-Agent': 'flop-scout/0.8 direct-probe (+https://flopscout.com)'}
@@ -300,6 +300,13 @@ def refund_channels(channel_ids: list[str]) -> list[dict]:
 
 
 def cmd_run() -> int:
+    import fcntl
+    lock_f = open(DATA / 'direct_probe.lock', 'w')
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print('another direct_probe.py run is in progress; skip')
+        return 0
     con = db()
     now = time.time()
     used = con.execute('select count(*) from direct_probes where ts > ?', (now - 86400,)).fetchone()[0]
