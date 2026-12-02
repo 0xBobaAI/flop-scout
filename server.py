@@ -157,7 +157,7 @@ with db_lock:
 
 sessions.init(db, db_lock)
 with db_lock:
-    db.execute(direct_probe.SCHEMA)
+    direct_probe.init_schema(db)
     db.commit()
 probes.init(db, db_lock)
 members.init(db, db_lock)
@@ -1254,22 +1254,38 @@ async def miner_explorer():
         perf[miner] = {'calls': calls, 'ok': ok or 0,
                        'latency': round(lat, 1) if lat else None,
                        'spend': round(spend or 0, 2), 'last_seen': last}
-    # Scout's direct Testnet sessions count as requests through Scout too.
+    # Scout's direct Testnet benchmark sessions count as requests through Scout too.
+    bench_by_miner: dict[str, dict] = {}
     with db_lock:
         try:
             drows = db.execute(
                 "select miner, count(*), sum(ok), avg(case when ok=1 then wall_s end), "
-                "sum(coalesce(miner_paid_flop, case when ok=1 then escrow_flop else 0 end)), max(ts) "
+                "sum(coalesce(miner_paid_flop, case when ok=1 then escrow_flop else 0 end)), max(ts), "
+                "sum(case when correct is not null then 1 else 0 end), sum(coalesce(correct, 0)), "
+                "avg(case when ok=1 and inference_ms > 0 then inference_ms end), "
+                "avg(case when ok=1 and tok_per_s > 0 then tok_per_s end), "
+                "sum(coalesce(toploc, 0)) "
                 "from direct_probes group by miner").fetchall()
         except sqlite3.OperationalError:
             drows = []
-    for miner, calls, ok, lat, spend, last in drows:
+    for miner, calls, ok, lat, spend, last, graded, cor, inf_ms, tps, tl in drows:
         pf = perf.setdefault(miner, {'calls': 0, 'ok': 0, 'latency': None, 'spend': 0, 'last_seen': 0})
         pf['calls'] += calls
         pf['ok'] += ok or 0
         pf['latency'] = pf['latency'] or (round(lat, 1) if lat else None)
         pf['spend'] = round((pf['spend'] or 0) + (spend or 0), 4)
         pf['last_seen'] = max(pf['last_seen'] or 0, last or 0)
+        bench_by_miner[miner] = {
+            'sessions': calls,
+            'ok': ok or 0,
+            'graded': graded or 0,
+            'correct': cor or 0,
+            'accuracy': round((cor or 0) / graded, 3) if graded else None,
+            'avg_inference_ms': round(inf_ms) if inf_ms else None,
+            'avg_tok_per_s': round(tps, 1) if tps else None,
+            'toploc_count': tl or 0,
+            'last_at': last,
+        }
 
     # History now comes from individual explorer sessions (sessions.py): it
     # reaches back as far as the explorer does, anyone can recompute it, and it
@@ -1327,6 +1343,7 @@ async def miner_explorer():
             'avg_latency_s': pf.get('latency'),
             'flop_spent': pf.get('spend', 0),
             'last_seen': pf.get('last_seen'),
+            'scout_bench': bench_by_miner.get(addr),
             # 24h settlement delta from our own snapshots
             'history_24h': hist.get(addr),
             'settle_series': series.get(addr),
@@ -1509,13 +1526,13 @@ def sessions_miner(address: str, window: int = 604800, points: int = 96):
 
 
 @app.get('/api/probes/direct')
-def direct_probes_state(window: int = 7 * 86400):
-    """Scout's direct paid sessions on FLOP Testnet: one verified turn to a named miner.
+def direct_probes_state(window: int = 30 * 86400):
+    """Scout's direct paid benchmark sessions on FLOP Testnet.
 
-    Endpoints come from public miner-signed catalogs; each session pays the whole
-    escrow to the miner. Capped per day and funded by faucet claims.
+    Returns per-miner aggregates (accuracy, tok/s, inference_ms, open/settle
+    breakdown, TOPLOC, FLOP spent) plus the recent feed with FLOPScan links.
     """
-    window = max(3600, min(window, 30 * 86400))
+    window = max(3600, min(window, 90 * 86400))
     with db_lock:
         return direct_probe.summary(db, window)
 

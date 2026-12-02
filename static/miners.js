@@ -11,6 +11,7 @@ const COUNTRY = (() => { try { return new Intl.DisplayNames(['en'], { type: 'reg
 const cname = cc => cc === 'ZZ' ? 'Undisclosed' : ((COUNTRY && cc ? COUNTRY.of(cc) : cc) || cc);
 
 let DATA = null;
+let BENCH = null;           // /api/probes/direct payload
 let ROUTER = {};            // address -> router row
 let SHOW = 'priced';
 let F_MODEL = '';
@@ -60,6 +61,7 @@ function filtered() {
   }
   if (SHOW === 'priced') ms = ms.filter(m => m.priced);
   if (SHOW === 'sessions') ms = ms.filter(m => h24(m)?.sessions);
+  if (SHOW === 'verified') ms = ms.filter(m => m.scout_bench && m.scout_bench.sessions > 0);
   if (F_MODEL) ms = ms.filter(m => (m.models || []).includes(F_MODEL));
   if (F_COUNTRY) ms = ms.filter(m => m.country === F_COUNTRY || (m.country_candidates || []).includes(F_COUNTRY));
   return ms;
@@ -113,13 +115,26 @@ function statusDot(m) {
   return '<i class="sd" title="Registered, not offering inference"></i>';
 }
 
+function scoutBadge(m) {
+  const b = m.scout_bench;
+  if (!b || !b.sessions) return '';
+  const bits = [`${b.ok}/${b.sessions} paid`];
+  if (b.accuracy != null) bits.push(`${Math.round(b.accuracy * 100)}% accurate`);
+  if (b.avg_tok_per_s) bits.push(`${b.avg_tok_per_s} tok/s`);
+  if (b.avg_inference_ms) bits.push(`${(b.avg_inference_ms / 1000).toFixed(1)}s GPU`);
+  if (b.toploc_count) bits.push('TOPLOC');
+  const cls = b.ok > 0 ? 'sv-badge ok' : 'sv-badge warn';
+  const mark = b.ok > 0 ? 'Scout ✓' : 'Scout !';
+  return `<span class="${cls}" title="${esc(bits.join(' · '))}">${mark}</span>`;
+}
+
 function row(m, i) {
   const h = h24(m);
   const gpu = m.gpus?.[0] ? esc((m.gpus[0].name || 'GPU').replace('NVIDIA ', '')) + (m.gpus[0].count > 1 ? ` ×${m.gpus[0].count}` : '') : '<span class="c-muted">—</span>';
   return `<tr class="${m.router_rank === 1 ? 'best' : ''}">
     <td class="mono c-muted">${i + 1}</td>
     <td><span class="mcell">${statusDot(m)}<a class="mono" href="${EXPLORER}/account/${esc(m.address)}" target="_blank" rel="noopener" title="${esc(m.address)}">${esc(short(m.address))}</a>
-      <button class="copy" data-addr="${esc(m.address)}" type="button" aria-label="Copy address">⧉</button></span></td>
+      <button class="copy" data-addr="${esc(m.address)}" type="button" aria-label="Copy address">⧉</button>${scoutBadge(m)}</span></td>
     <td>${regionCell(m)}</td>
     <td>${scoreCell(m)}</td>
     <td>${rateCell(settled24(m), null, h?.sessions || 0)}</td>
@@ -235,21 +250,98 @@ function renderModels() {
       <td>${(m.countries || []).map(c => `<span title="${esc(cname(c))}">${FLAG(c)}</span>`).join(' ') || '—'}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
-/* ---- served via Scout ---- */
+/* ---- Scout Benchmarks (direct paid sessions) ---- */
+function fmtMs(ms) { return ms == null ? '—' : ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms'; }
+function fmtAge(ts) {
+  if (!ts) return '—';
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.round(s / 60) + 'm ago';
+  if (s < 86400) return Math.round(s / 3600) + 'h ago';
+  return Math.round(s / 86400) + 'd ago';
+}
+
 function renderLeader() {
   const el = $('leader');
-  const top = DATA.miners.filter(m => m.calls > 0).sort((a, b) => b.calls - a.calls).slice(0, 25);
-  if (!top.length) {
-    el.innerHTML = '<div class="empty compact"><h2>No requests through Scout yet.</h2><p>Scout runs a few direct paid sessions per day; results appear here.</p></div>';
+  const b = BENCH;
+  const rows = b?.miners || [];
+  const recent = b?.recent || [];
+  const gpuByAddr = {};
+  (DATA?.miners || []).forEach(m => {
+    if (m.gpus?.[0]) gpuByAddr[m.address] = (m.gpus[0].name || '').replace('NVIDIA ', '') + (m.gpus[0].count > 1 ? ` ×${m.gpus[0].count}` : '');
+  });
+
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty compact"><h2>No Scout benchmarks yet.</h2><p>Scout runs direct paid sessions on FLOP Testnet and logs verified receipts here.</p></div>';
     return;
   }
-  el.innerHTML = `<div class="table-wrap"><table class="ltable">
-    <thead><tr><th>Miner</th><th>Requests</th><th>Success</th><th>Avg time ${tip('Direct sessions: open channel, verified turn and on-chain settlement, end to end.')}</th><th>FLOP spent</th></tr></thead>
-    <tbody>${top.map(m => `<tr>
-      <td><a class="mono" href="${EXPLORER}/account/${esc(m.address)}" target="_blank" rel="noopener">${esc(short(m.address))}</a></td>
-      <td class="mono">${m.calls}</td><td>${rateCell(m.success_rate)}</td>
-      <td class="mono">${m.avg_latency_s != null ? m.avg_latency_s + ' s' : '—'}</td>
-      <td class="mono">${(m.flop_spent || 0).toFixed(2)}</td></tr>`).join('')}</tbody></table></div>`;
+
+  const wallet = b.policy?.wallet || '';
+  const kpis = `<div class="kpis bench-kpis">
+    <div class="kpi"><b>${b.ok ?? 0}/${b.sessions ?? 0}</b><span>paid sessions</span></div>
+    <div class="kpi"><b>${b.unique_miners ?? rows.length}</b><span>miners tested</span></div>
+    <div class="kpi"><b>${b.accuracy != null ? pct(b.accuracy) : '—'}</b><span>benchmark accuracy</span><small>${b.graded ? `${b.correct}/${b.graded} graded` : 'exact check'}</small></div>
+    <div class="kpi"><b>${b.avg_tok_per_s != null ? b.avg_tok_per_s + ' tok/s' : (b.avg_inference_ms != null ? fmtMs(b.avg_inference_ms) : '—')}</b><span>avg GPU speed</span><small>${b.avg_inference_ms != null ? fmtMs(b.avg_inference_ms) + ' infer' : 'measured via SDK'}</small></div>
+    <div class="kpi"><b>${(b.escrow_spent ?? b.flop_spent ?? 0).toFixed(2)}</b><span>FLOP spent (30d)</span><small>${wallet ? `<a class="mono" href="${EXPLORER}/account/${esc(wallet)}" target="_blank" rel="noopener">${esc(short(wallet))} ↗</a>` : ''}</small></div>
+  </div>`;
+
+  const minersTable = `<div class="table-wrap"><table class="ltable">
+    <thead><tr>
+      <th>Miner</th><th>GPU</th><th>Model</th><th>Paid</th>
+      <th>Accuracy ${tip('Exact verification on rotating math, JSON, code and factual prompts.')}</th>
+      <th>GPU Speed ${tip('Measured directly from signed miner TurnReceipt (minerDoneMs − minerRecvMs), separate from chain finality.')}</th>
+      <th>Infer / Settle ${tip('Pure GPU inference time vs on-chain DA + settlement finality time.')}</th>
+      <th>Proof ${tip('TOPLOC cryptographic verification commitment + cooperative settlement.')}</th>
+      <th>Spent</th>
+    </tr></thead>
+    <tbody>${rows.map(m => {
+      const gpu = gpuByAddr[m.miner] ? esc(gpuByAddr[m.miner]) : '<span class="c-muted">—</span>';
+      const acc = m.accuracy != null ? `<span class="mono ${m.accuracy >= 0.8 ? 'c-ok' : m.accuracy >= 0.5 ? '' : 'c-err'}">${pct(m.accuracy)}</span><small class="n"> ${m.correct}/${m.graded}</small>` : '<span class="c-muted">—</span>';
+      const spd = m.avg_tok_per_s ? `<span class="mono">${m.avg_tok_per_s} tok/s</span>` : '<span class="c-muted">—</span>';
+      const timing = (m.avg_inference_ms != null || m.avg_settle_s != null)
+        ? `<span class="mono">${fmtMs(m.avg_inference_ms)}</span> <span class="c-muted">/ ${m.avg_settle_s != null ? m.avg_settle_s + ' s' : (m.avg_wall_s != null ? m.avg_wall_s + ' s' : '—')}</span>`
+        : `<span class="mono c-muted">${m.avg_wall_s != null ? m.avg_wall_s + ' s total' : '—'}</span>`;
+      const proof = m.toploc_count > 0
+        ? '<span class="sv-badge ok">TOPLOC</span>'
+        : (m.cooperative_count > 0 ? '<span class="sv-badge">Coop</span>' : '<span class="c-muted">—</span>');
+      return `<tr>
+        <td><a class="mono" href="${EXPLORER}/account/${esc(m.miner)}" target="_blank" rel="noopener" title="${esc(m.miner)}">${esc(short(m.miner))}</a></td>
+        <td class="gpu">${gpu}</td>
+        <td class="mono">${esc((m.model || '').replace(/^qwen\//, ''))}</td>
+        <td class="mono">${m.ok}/${m.sessions}</td>
+        <td>${acc}</td>
+        <td>${spd}</td>
+        <td>${timing}</td>
+        <td>${proof}</td>
+        <td class="mono">${(m.escrow_spent ?? m.flop_spent ?? 0).toFixed(2)}</td>
+      </tr>`;
+    }).join('')}</tbody></table></div>`;
+
+  const feedTable = recent.length ? `
+    <h3 class="bench-sub">Recent verified sessions</h3>
+    <div class="table-wrap"><table class="ltable">
+      <thead><tr><th>When</th><th>Miner</th><th>Model</th><th>Task</th><th>Result</th><th>GPU / Total</th><th>Escrow</th><th>On-chain</th></tr></thead>
+      <tbody>${recent.map(r => {
+        const res = r.ok
+          ? (r.correct === 1 ? '<span class="c-ok mono">✓ pass</span>' : r.correct === 0 ? '<span class="c-err mono">✗ wrong</span>' : '<span class="c-ok mono">✓ paid</span>')
+          : `<span class="c-err mono" title="${esc(r.error || '')}">✗ ${esc(r.chain_status || 'fail')}</span>`;
+        const spd = r.tok_per_s ? `${fmtMs(r.inference_ms)} (${r.tok_per_s} t/s)` : (r.inference_ms ? fmtMs(r.inference_ms) : '—');
+        const link = r.settle_tx
+          ? `<a class="mono" href="${EXPLORER}/transactions/${esc(r.settle_tx)}" target="_blank" rel="noopener">${esc(r.settle_tx.slice(0, 10))}… ↗</a>`
+          : (r.channel ? `<span class="mono c-muted" title="${esc(r.channel)}">${esc(r.channel.slice(0, 10))}…</span>` : '<span class="c-muted">—</span>');
+        return `<tr>
+          <td class="mono c-muted">${fmtAge(r.ts)}</td>
+          <td><a class="mono" href="${EXPLORER}/account/${esc(r.miner)}" target="_blank" rel="noopener">${esc(short(r.miner))}</a></td>
+          <td class="mono">${esc((r.model || '').replace(/^qwen\//, ''))}</td>
+          <td class="mono c-muted">${esc(r.task || '—')}</td>
+          <td>${res}</td>
+          <td class="mono">${spd} <span class="c-muted">/ ${r.wall_s != null ? r.wall_s + 's' : '—'}</span></td>
+          <td class="mono">${r.escrow_flop != null ? Number(r.escrow_flop).toFixed(2) : '—'}</td>
+          <td>${link}</td>
+        </tr>`;
+      }).join('')}</tbody></table></div>` : '';
+
+  el.innerHTML = kpis + minersTable + feedTable;
 }
 
 /* ---- KPIs ---- */
@@ -281,6 +373,9 @@ function buildFilters() {
   $('cntAll').textContent = all.length;
   $('cntPriced').textContent = all.filter(m => m.priced).length;
   $('cntSessions').textContent = all.filter(m => h24(m)?.sessions).length;
+  const vCnt = all.filter(m => m.scout_bench && m.scout_bench.sessions > 0).length;
+  if ($('cntVerified')) $('cntVerified').textContent = vCnt;
+  if ($('tScout')) $('tScout').textContent = BENCH?.unique_miners ?? vCnt;
 }
 
 /* ---- network status ---- */
@@ -290,7 +385,7 @@ async function renderNet() {
     const h = await fetch(api + '/health').then(r => r.json());
     $('netDot').classList.toggle('ok', h.status === 'ok');
     const n = h.network?.network || window.FLOP_NETWORK || '';
-    $('netName').textContent = `FLOP ${n === 'testnet' ? 'Testnet (unscored)' : n} · ${h.status === 'ok' ? 'live' : 'degraded'}`;
+    $('netName').textContent = `FLOP ${n === 'testnet' ? 'Testnet · voucher campaign' : n} · ${h.status === 'ok' ? 'live' : 'degraded'}`;
   } catch { $('netName').textContent = 'FLOP network · status unavailable'; }
 }
 
@@ -362,9 +457,13 @@ $('addrFilter').oninput = e => { F_ADDR = e.target.value.trim(); SHOWN = PAGE; r
 /* ---- load ---- */
 async function load() {
   try {
-    const r = await fetch('/api/miners');
+    const [r, br] = await Promise.all([
+      fetch('/api/miners'),
+      fetch('/api/probes/direct').catch(() => null),
+    ]);
     if (!r.ok) throw new Error('miners endpoint ' + r.status);
     DATA = await r.json();
+    if (br && br.ok) BENCH = await br.json().catch(() => null);
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString('en-GB');
     const q = new URLSearchParams(location.search);
     if (q.get('m')) { F_ADDR = q.get('m'); $('addrFilter').value = F_ADDR; }

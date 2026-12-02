@@ -114,7 +114,7 @@ async function network() {
       ? 'prices unavailable'
       : `${r?.active_priced ?? '—'} active miners`;
     $('netNote').textContent =
-      `${ok ? 'live' : 'degraded'} · ${(m.data || []).length} models · ${tpm.toLocaleString('en')} tok/min · ${minerTxt}${best} · ${window.FLOP_NETWORK === 'testnet' ? 'unscored Testnet phase' : 'devnet activity earns nothing'}`;
+      `${ok ? 'live' : 'degraded'} · ${(m.data || []).length} models · ${tpm.toLocaleString('en')} tok/min · ${minerTxt}${best} · ${window.FLOP_NETWORK === 'testnet' ? 'Testnet voucher campaign' : 'devnet activity earns nothing'}`;
   } catch {
     $('netNote').textContent = 'status unavailable';
   }
