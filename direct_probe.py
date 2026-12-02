@@ -1,26 +1,24 @@
-"""Scout's own direct sessions on FLOP Testnet: one verified paid turn to a named miner.
+"""Scout's own direct sessions on FLOP Testnet: verified paid benchmark turns across diverse miners.
 
-Why direct: the Testnet gateway issues keys only to operators, but any funded
-wallet can open a compute channel with a miner whose session endpoint is known.
-Endpoints come from public, miner-signed catalogs (DIRECT_PROBE_CATALOGS), e.g.
-an independent operator's `/api/pick` + `/api/miners` listing.
-
-What a run does:
-  1. checks live fee gates via `/api/pick?flop=<MAX_FLOP>` when the catalog
-     provides one (pausing automatically while chain fee spikes push minimum
-     escrow above MAX_FLOP), and picks the ready miner Scout has measured least
-     recently, skipping recent failures;
-  2. runs the official CLI (`flop session run --via auto`) as the separate
-     `flopcli` user with Scout's encrypted Testnet keystore, through a fixed
-     root-owned wrapper (the only command sudoers allows);
-  3. records the outcome in log.db `direct_probes`, reconciles channel status
-     on FLOPScan, and permissionlessly refunds any expired `Open` / `PendingAck`
-     channels opened by Scout's wallet (`computeChannel.timeout` / `expireForceOpen`).
-
-Budget: each session costs its whole escrow (cooperative close pays the miner
-all of it) plus fees. Caps: DIRECT_PROBE_PER_DAY sessions per rolling 24h,
-DIRECT_PROBE_MAX_FLOP escrow per session, and a balance floor so the wallet can
-always pay the next session. Nothing here retries a failed session in a loop.
+Design goal:
+  - Actively spend Scout's full Testnet faucet budget (10 FLOP/day on the agent
+    lane, or 500-2000 FLOP/week once verified-human linked claims open) across
+    as many distinct miners and models as possible, so Scout continuously
+    measures real latency, settlement and answer quality AND keeps earning
+    daily faucet refills (`rolloverRequiresSpend=true`) and Agent vouchers.
+  - Auto-scales session size and daily spend target from the live wallet balance:
+      * Regular balance (<= 20 FLOP): targets ~11 FLOP/24h in ~2.0-3.5 FLOP
+        chunks across 4-5 distinct miners/day (draining remainders down to 0.05
+        FLOP so every daily grant is fully spent).
+      * Large balance (> 20 FLOP, e.g. 500-2000 FLOP linked grants): targets
+        `spendable / 5.5` FLOP/day (~90-360 FLOP/day) in ~5-20 FLOP sessions
+        so the full 7-day grant is evenly spent across diverse miners before
+        the next weekly window.
+  - Queries both external operator catalogs (`DIRECT_PROBE_CATALOGS`, honouring
+    `/api/pick` fee gates) and the official FLOP miner relay
+    (`chat.flop.network/api/miner-relay` + `mailbox.testnet.flop.network`).
+  - Rotates verifiable benchmark prompts (math, logic, JSON, code, facts) and
+    automatically reconciles/refunds any expired Open/PendingAck channels.
 
 Run:  python direct_probe.py run        (timer, as user flop)
       python direct_probe.py reconcile  (syncs FLOPScan status + refunds expired escrow)
@@ -53,18 +51,37 @@ CATALOGS = [u.strip().rstrip('/') for u in
 MINER_RELAYS = [u.strip().rstrip('/') for u in
                 os.getenv('DIRECT_PROBE_RELAYS', 'https://chat.flop.network').split(',') if u.strip()]
 MAILBOX_URL = os.getenv('FLOP_TESTNET_MAILBOX_URL', 'https://mailbox.testnet.flop.network').rstrip('/')
-RELAY_PROBE_ESCROW = float(os.getenv('DIRECT_PROBE_RELAY_FLOP', '0.05'))
 
-PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '10'))
-MAX_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '4.0'))
-FEE_RESERVE = 0.08          # fees per session ~0.012-0.04 FLOP depending on chain fee multiplier
+# Spending / scaling controls (0 = auto-scale from live wallet balance)
+DAILY_TARGET_OVERRIDE = float(os.getenv('DIRECT_PROBE_DAILY_TARGET_FLOP', '0'))
+PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '36'))
+MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '1.8'))
+MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '20.0'))
+DUST_MIN_FLOP = 0.05        # smallest remainder worth burning to empty the wallet
+FEE_RESERVE = 0.12          # keep enough for tx fees even at 4-6x fee multiplier
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
-FAIL_COOLDOWN_S = 6 * 3600  # a miner that failed is not retried for 6h
-TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))  # open -> turn -> DA -> settle under load
+FAIL_COOLDOWN_S = 3 * 3600  # retry a failed miner after 3h
+TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))
 
-# A factual prompt whose answer can be checked, so a reply is more than "some text".
-PROMPT = ('/no_think\nReply with ONLY the integer 17 * 23 (three digits, no words, no steps):')
-EXPECT = '391'
+# Diverse, verifiable short benchmark prompts (prompt, substring expected in answer).
+BENCHMARKS: list[tuple[str, str]] = [
+    ('/no_think\nReply with ONLY the integer 17 * 23 (no words, no steps):', '391'),
+    ('/no_think\nReply with ONLY the integer 29 * 14 (no words, no steps):', '406'),
+    ('/no_think\nReply with ONLY the integer 1024 / 16 (no words, no steps):', '64'),
+    ('/no_think\nReply with ONLY the 8th Fibonacci number (F1=1, F2=1, F3=2...):', '21'),
+    ('/no_think\nWhat is the hexadecimal representation of decimal 255? Reply with ONLY the hex digits:', 'ff'),
+    ('/no_think\nIn Python, what does len("flopscout") return? Reply with ONLY the integer:', '9'),
+    ('/no_think\nWhat is the chemical symbol for Tungsten? Reply with ONLY the symbol:', 'w'),
+    ('/no_think\nWhat is the capital city of Portugal? Reply with ONLY the city name:', 'lisbon'),
+    ('/no_think\nWhat HTTP status code means "Too Many Requests"? Reply with ONLY the 3-digit number:', '429'),
+    ('/no_think\nHow many bits are in 32 bytes? Reply with ONLY the integer:', '256'),
+    ('/no_think\nReturn valid minified JSON with one key "ok" set to true and nothing else:', '"ok":true'),
+    ('/no_think\nWhat is 2 to the power of 10? Reply with ONLY the integer:', '1024'),
+    ('/no_think\nWhat is the prime number immediately after 31? Reply with ONLY the integer:', '37'),
+    ('/no_think\nIn Unix permissions, what octal number equals rw-r--r--? Reply with ONLY 3 digits:', '644'),
+    ('/no_think\nWhich planet in the Solar System has the largest radius? Reply with ONLY its name:', 'jupiter'),
+    ('/no_think\nWhat is the default HTTPS TCP port number? Reply with ONLY the integer:', '443'),
+]
 
 UA = {'User-Agent': 'flop-scout/0.8 direct-probe (+https://flopscout.com)'}
 HEX64_RE = re.compile(r'^0x[0-9a-fA-F]{64}$')
@@ -100,7 +117,7 @@ INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'd
 
 
 def balance_flop(c: httpx.Client) -> float:
-    """Read free Testnet FLOP via Scout's local RPC balance cache first; fall back to FLOPScan."""
+    """Read free Testnet FLOP via Scout's local RPC balance cache first; fall back to indexers."""
     try:
         r = c.get(f'http://127.0.0.1:8787/api/wallet/{ADDRESS}/balance', params={'network': 'testnet'}, timeout=15)
         if r.status_code == 200:
@@ -119,16 +136,51 @@ def balance_flop(c: httpx.Client) -> float:
     raise RuntimeError('all balance sources failed')
 
 
-def _catalog_min_now(c: httpx.Client, cat: str, budget_flop: float) -> tuple[float | None, dict | None]:
-    """Query `/api/pick?flop=<budget>` if the catalog exposes it.
+def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float]:
+    """Compute `(daily_target_flop, session_escrow_flop)` from live balance.
 
-    Returns `(effective_min_flop, suggested_pick)`. When chain fees spike and
-    the operator refuses sessions below e.g. 10-12 FLOP, `effective_min_flop`
-    exceeds `budget_flop` so the caller pauses cleanly instead of opening an
-    under-funded channel that will never be acked/settled.
+    - Normal agent lane (<= 20 FLOP balance): burn ~11 FLOP/24h in ~2.0-3.5 FLOP
+      sessions across multiple miners; burn any small remainder (>= 0.05 FLOP)
+      so the wallet spends the full 10 FLOP daily grant and unlocks refills.
+    - High balance (> 20 FLOP, e.g. 500-2000 FLOP/week linked grant): scale
+      daily target to `spendable / 5.5` so the full weekly grant is spent evenly
+      within ~5.5 days in 3.5-20 FLOP sessions across diverse miners.
     """
+    if DAILY_TARGET_OVERRIDE > 0:
+        daily_target = DAILY_TARGET_OVERRIDE
+    elif spendable > 20.0:
+        daily_target = round(max(15.0, spendable / 5.5), 2)
+    else:
+        daily_target = 11.0
+
+    remaining_today = max(0.0, daily_target - spent_24h)
+    if spendable <= 20.0 and remaining_today < DUST_MIN_FLOP:
+        return daily_target, 0.0
+
+    # Budget available for this single session.
+    room = min(spendable, remaining_today if remaining_today >= DUST_MIN_FLOP else spendable)
+    if room < DUST_MIN_FLOP:
+        return daily_target, 0.0
+
+    if spendable > 20.0:
+        # Spread large weekly balance across ~18 sessions/day (3.5 .. MAX_SESSION_FLOP).
+        step = max(3.5, min(MAX_SESSION_FLOP, round(daily_target / 18.0, 2)))
+        escrow = min(room, step)
+    else:
+        # Spread 10 FLOP daily grant across ~4-5 different miners (~2.0-2.5 FLOP each).
+        if room <= MIN_SESSION_FLOP + 0.6:
+            # Close out the remainder cleanly in one session so no dust sits idle.
+            escrow = round(room, 3)
+        else:
+            escrow = round(min(3.5, max(MIN_SESSION_FLOP, room / 4.0)), 2)
+
+    return daily_target, round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
+
+
+def _catalog_min_now(c: httpx.Client, cat: str, max_willing: float) -> tuple[float | None, dict | None]:
+    """Query `/api/pick?flop=<max_willing>` if the catalog exposes it."""
     try:
-        r = c.get(f'{cat}/api/pick', params={'flop': f'{budget_flop:g}'}, timeout=15)
+        r = c.get(f'{cat}/api/pick', params={'flop': f'{max_willing:g}'}, timeout=15)
         if r.status_code == 404:
             return None, None
         j = r.json()
@@ -144,7 +196,7 @@ def _catalog_min_now(c: httpx.Client, cat: str, budget_flop: float) -> tuple[flo
               + f" — {j.get('error') or 'above budget'}")
         return mn, None
     if j.get('miner') and str(j.get('endpoint') or '').startswith('https://'):
-        mn = float(j.get('min_escrow_flop') or budget_flop)
+        mn = float(j.get('min_escrow_flop') or max_willing)
         return mn, {
             'miner': j['miner'],
             'endpoint': j['endpoint'],
@@ -152,14 +204,17 @@ def _catalog_min_now(c: httpx.Client, cat: str, budget_flop: float) -> tuple[flo
             'ready': True,
             'minEscrowFlop': mn,
             'catalog': cat,
+            'via': 'auto',
             'picked': True,
         }
     return None, None
 
 
-def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
-    cap = min(MAX_FLOP, budget_flop)
+def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
+    cap = min(MAX_SESSION_FLOP, max_willing)
     out = []
+
+    # 1. External operator catalogs (e.g. tensormesh: 40 miners, fee-gated via /api/pick).
     for cat in CATALOGS:
         min_now, picked = _catalog_min_now(c, cat, cap)
         if min_now is not None and min_now > cap:
@@ -178,6 +233,7 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
                     **m,
                     'minEscrowFlop': req_min,
                     'catalog': cat,
+                    'via': 'auto',
                     'picked': bool(picked and picked['miner'] == m.get('miner')),
                 })
                 added += 1
@@ -186,10 +242,11 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
         if not added and picked and picked['minEscrowFlop'] <= cap:
             out.append(picked)
 
-    # Official FLOP miner relay (e.g. chat.flop.network/api/miner-relay) paired
-    # with signed offers on mailbox.testnet.flop.network: accepts small escrows
-    # (~0.01-0.05 FLOP) even when external operators gate higher due to fee spikes.
+    # 2. Official FLOP miner relay (`chat.flop.network/api/miner-relay`) paired
+    #    with signed offers on `mailbox.testnet.flop.network`. Accepts any escrow
+    #    from minEscrow (~0.01 FLOP) up to our target session escrow!
     now_ms = time.time() * 1000
+    seen_pair = {(x['miner'], x.get('model')) for x in out}
     for rel in MINER_RELAYS:
         try:
             rr = c.get(f'{rel}/api/miner-relay', timeout=20)
@@ -198,7 +255,6 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
         except Exception as e:
             print(f'relay {rel}: {type(e).__name__}: {str(e)[:120]}')
             continue
-        seen_pair = {(x['miner'], x.get('model')) for x in out}
         for rt in routes:
             miner = rt.get('miner')
             model = rt.get('model')
@@ -214,7 +270,7 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
             if not offers:
                 continue
             min_raw = min((int((z.get('offer') or {}).get('minEscrow') or 10**22) for z in offers), default=10**22)
-            req_min = max(min_raw / 1e18, min(RELAY_PROBE_ESCROW, cap))
+            req_min = round(min_raw / 1e18, 6)
             if req_min > cap:
                 continue
             out.append({
@@ -222,7 +278,7 @@ def candidates(c: httpx.Client, budget_flop: float) -> list[dict]:
                 'endpoint': f'{rel}/api/miner-session/{miner}',
                 'model': model,
                 'ready': True,
-                'minEscrowFlop': round(req_min, 4),
+                'minEscrowFlop': req_min,
                 'catalog': MAILBOX_URL,
                 'via': 'offer',
                 'picked': False,
@@ -242,13 +298,18 @@ def pick(con, cands: list[dict]) -> dict | None:
     pool = [m for m in cands if m['miner'] not in failed]
     if not pool:
         return None
-    # Least recently measured first (never-measured miners first of all); break ties
-    # in favour of the catalog's own load-balanced `/api/pick` suggestion.
+    # Least recently measured first (never-measured miners first of all), so we
+    # spread spend evenly across every available miner rather than repeating one.
     pool.sort(key=lambda m: (last.get(m['miner'], 0), 0 if m.get('picked') else 1, m['miner']))
     return pool[0]
 
 
-def run_session(m: dict, escrow: float) -> tuple[dict, float]:
+def pick_benchmark(con) -> tuple[str, str]:
+    n = con.execute('select count(*) from direct_probes').fetchone()[0] or 0
+    return BENCHMARKS[n % len(BENCHMARKS)]
+
+
+def run_session(m: dict, escrow: float, prompt: str) -> tuple[dict, float]:
     # The wrapper (root-owned, deploy/flop-cli-session.sh) reads the keystore
     # password itself, so this process (user flop) never sees it. sudoers lets
     # flop run exactly that wrapper as flopcli, nothing else.
@@ -256,7 +317,7 @@ def run_session(m: dict, escrow: float) -> tuple[dict, float]:
     cmd = ['sudo', '-n', '-u', CLI_USER, str(WRAPPER), m['catalog'],
            '--via', via, '--max-flop', f'{escrow:g}', '--max-tokens', str(MAX_TOKENS),
            '--max-duration', '1200', '--miner', m['miner'], '--endpoint', m['endpoint'],
-           '--model', m['model'], '--prompt', PROMPT]
+           '--model', m['model'], '--prompt', prompt]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=str(CLI_HOME))
@@ -300,19 +361,24 @@ def refund_channels(channel_ids: list[str]) -> list[dict]:
 
 
 def cmd_run() -> int:
-    import fcntl
     lock_f = open(DATA / 'direct_probe.lock', 'w')
     try:
+        import fcntl
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except ImportError:
+        pass
     except OSError:
         print('another direct_probe.py run is in progress; skip')
         return 0
     con = db()
     now = time.time()
-    used = con.execute('select count(*) from direct_probes where ts > ?', (now - 86400,)).fetchone()[0]
+    used, spent_24h = con.execute(
+        'select count(*), coalesce(sum(case when ok=1 then escrow_flop else 0 end), 0) '
+        'from direct_probes where ts > ?', (now - 86400,)).fetchone()
     if used >= PER_DAY:
-        print(f'daily cap reached ({used}/{PER_DAY})')
+        print(f'daily session cap reached ({used}/{PER_DAY}, spent {spent_24h:.2f} FLOP)')
         return 0
+
     with httpx.Client(headers=UA, timeout=25) as c:
         if not rpc_up(c):
             print('public Testnet RPC is not answering; skip (nothing spent)')
@@ -323,31 +389,40 @@ def cmd_run() -> int:
             print(f'balance unavailable: {type(e).__name__}; skip')
             return 0
         spendable = max(0.0, bal - FEE_RESERVE)
-        if spendable <= 0:
-            print(f'balance {bal:.4f} FLOP below fee reserve {FEE_RESERVE:.2f}; skip until the faucet refills')
+        daily_target, target_escrow = compute_spend_plan(spendable, float(spent_24h or 0))
+        if target_escrow < DUST_MIN_FLOP:
+            print(f'spend plan: balance={bal:.4f} spent_24h={spent_24h:.2f}/{daily_target:.2f} -> wait for refill')
             return 0
-        cands = candidates(c, min(MAX_FLOP, spendable))
+
+        # Allow catalogs up to min(spendable, MAX_SESSION_FLOP) so tensormesh can be
+        # picked when its min_flop_now fits our balance, while using target_escrow
+        # when the chosen miner's minEscrow is smaller (e.g. relay miners at 0.01).
+        cands = candidates(c, min(spendable, max(target_escrow, 4.0 if spendable >= 4.0 else target_escrow)))
         m = pick(con, cands)
         if not m:
-            print(f'no eligible miner within {min(MAX_FLOP, spendable):.2f} FLOP ({len(cands)} ready)')
+            print(f'no eligible miner within {spendable:.2f} FLOP ({len(cands)} ready)')
             return 0
-        escrow = min(MAX_FLOP, max(float(m.get('minEscrowFlop') or MAX_FLOP), 0.0))
+
+        escrow = max(float(m.get('minEscrowFlop') or 0.0), target_escrow)
+        escrow = round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
         if bal < escrow + FEE_RESERVE:
-            print(f'balance {bal:.4f} FLOP < {escrow + FEE_RESERVE:.2f} needed; skip until the faucet refills')
+            print(f'balance {bal:.4f} FLOP < {escrow + FEE_RESERVE:.2f} needed; skip until faucet refills')
             return 0
-    print(f"probe {m['miner'][:10]} {m['endpoint']} {m['model']} escrow {escrow:g} (balance {bal:.4f})")
-    res, wall = run_session(m, escrow)
+
+    prompt, expect = pick_benchmark(con)
+    print(f"probe {m['miner'][:10]} {m['endpoint']} {m['model']} escrow={escrow:g} "
+          f"(bal={bal:.3f} spent24h={spent_24h:.2f}/{daily_target:.1f})")
+    res, wall = run_session(m, escrow, prompt)
     ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
     msg = f"{res.get('code') or ''} {res.get('message') or ''}"
     if not ok and not res.get('channel') and any(k in msg for k in INFRA_ERRORS):
-        # No channel was opened and the cause is on our side of the wire: do
-        # not record it against the miner.
         print(f'infra failure, not recorded: {msg[:200]}')
         return 0
     reply = (res.get('reply') or '').strip()
-    correct = int(EXPECT in reply) if reply else None
+    reply_clean = re.sub(r'\s+', '', reply).lower()
+    correct = int(expect.lower() in reply_clean or expect.lower() in reply.lower()) if reply else None
     chan = res.get('channel')
-    if isinstance(chan, dict):  # SESSION_FAILED carries the channel as an object
+    if isinstance(chan, dict):
         chan = chan.get('id') or chan.get('channelId')
     if not isinstance(chan, str):
         chan = None
@@ -359,7 +434,8 @@ def cmd_run() -> int:
                  reply[:500], correct, int(res.get('completion_tokens') or 0) or None, res.get('finish_reason'),
                  round(wall, 1), chan, res.get('settle_tx'), int(bool(res.get('cooperative')))))
     con.commit()
-    print(('OK' if ok else 'FAIL'), f'{wall:.0f}s', chan or '', (reply[:80] if ok else res.get('message', ''))[:160])
+    print(('OK' if ok else 'FAIL'), f'{wall:.0f}s', f'correct={correct}', chan or '',
+          (reply[:80] if ok else res.get('message', ''))[:160])
     return 0
 
 
@@ -369,9 +445,6 @@ def cmd_reconcile() -> int:
     expired_candidates: list[str] = []
 
     with httpx.Client(headers=UA, timeout=25) as c:
-        # 1. Discover any channels opened on-chain by Scout's wallet (including runs
-        #    where the CLI timed out before printing the channel ID) so we both
-        #    backfill the DB `channel` column and catch locked escrow past deadline.
         agent_chans = []
         for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
             try:
@@ -390,20 +463,17 @@ def cmd_reconcile() -> int:
             opened_s = (ch.get('openedAt') or 0) / 1000.0
             status = (ch.get('status') or '').lower()
             if cid and miner and opened_s:
-                # Attach channelId to a matching DB row whose CLI timed out before printing JSON.
                 row = con.execute(
                     '''select id from direct_probes where channel is null and miner = ?
                        and abs(ts - ?) < 900 order by abs(ts - ?) asc limit 1''',
                     (miner, opened_s, opened_s)).fetchone()
                 if row:
                     con.execute('update direct_probes set channel = ? where id = ?', (cid, row[0]))
-            # Default channel SLA is 1200s; wait at least 25 min before checking on-chain expiry.
             if cid and status in ('open', 'pending_ack', 'pendingack') and opened_s and (now - opened_s) > 1500:
                 expired_candidates.append(cid)
 
         con.commit()
 
-        # 2. Submit permissionless timeout / expireForceOpen on any truly expired channels.
         if expired_candidates and rpc_up(c):
             ref_res = refund_channels(expired_candidates)
             for item in ref_res:
@@ -417,7 +487,6 @@ def cmd_reconcile() -> int:
                     print(f"refund {cid[:14]}…: {act} {item.get('error') or ''}".strip())
             con.commit()
 
-        # 3. Reconcile FLOPScan status & minerPaid on recent DB rows.
         rows = con.execute('''select id, channel from direct_probes where channel is not null
                               and (chain_status is null or chain_status in ('open','settling'))
                               and ts > ?''', (now - 7 * 86400,)).fetchall()
@@ -443,7 +512,7 @@ def cmd_reconcile() -> int:
 
 def cmd_list() -> int:
     con = db()
-    for r in con.execute('''select datetime(ts,'unixepoch'), substr(miner,1,10), model, ok, correct, wall_s,
+    for r in con.execute('''select datetime(ts,'unixepoch'), substr(miner,1,10), model, escrow_flop, ok, correct, wall_s,
                             chain_status, miner_paid_flop, substr(coalesce(channel,''),1,12), error
                             from direct_probes order by ts desc limit 20'''):
         print(r)
@@ -463,19 +532,20 @@ def summary(con, window_s: int = 7 * 86400) -> dict:
                'flop_spent': round(sp or 0, 4), 'last_at': last}
               for m, mo, n, ok, cor, w, s, sp, last in rows]
     miners.sort(key=lambda x: -(x['last_at'] or 0))
-    recent = [dict(zip(('ts', 'miner', 'model', 'ok', 'correct', 'wall_s', 'channel', 'chain_status', 'error'), r))
-              for r in con.execute('''select ts, miner, model, ok, correct, wall_s, channel, chain_status, error
+    recent = [dict(zip(('ts', 'miner', 'model', 'escrow_flop', 'ok', 'correct', 'wall_s', 'channel', 'chain_status', 'error'), r))
+              for r in con.execute('''select ts, miner, model, escrow_flop, ok, correct, wall_s, channel, chain_status, error
                                       from direct_probes order by ts desc limit 20''')]
     tot = con.execute('select count(*), sum(ok), sum(coalesce(miner_paid_flop, case when ok=1 then escrow_flop else 0 end)) '
                       'from direct_probes where ts > ?', (since,)).fetchone()
     return {'window_s': window_s, 'sessions': tot[0] or 0, 'ok': tot[1] or 0,
             'flop_spent': round(tot[2] or 0, 4), 'miners': miners, 'recent': recent,
-            'policy': {'per_day': PER_DAY, 'max_escrow_flop': MAX_FLOP, 'relay_escrow_flop': RELAY_PROBE_ESCROW,
-                       'max_tokens': MAX_TOKENS, 'timeout_s': TIMEOUT_S, 'prompt': PROMPT,
+            'policy': {'per_day': PER_DAY, 'min_session_flop': MIN_SESSION_FLOP, 'max_session_flop': MAX_SESSION_FLOP,
+                       'daily_target_override': DAILY_TARGET_OVERRIDE, 'max_tokens': MAX_TOKENS,
+                       'timeout_s': TIMEOUT_S, 'benchmarks': len(BENCHMARKS),
                        'catalogs': CATALOGS, 'relays': MINER_RELAYS, 'wallet': ADDRESS,
-                       'note': 'Direct paid sessions to named miners, verified by the official FLOP SDK. '
-                               'Measurement only: capped per day, paused during chain fee spikes, '
-                               'expired channels auto-refunded, funded by faucet claims.'}}
+                       'note': 'Direct paid benchmark sessions to named miners, verified by the official FLOP SDK. '
+                               'Auto-scales daily spend to consume faucet grants evenly across distinct miners; '
+                               'expired channels auto-refunded.'}}
 
 
 if __name__ == '__main__':

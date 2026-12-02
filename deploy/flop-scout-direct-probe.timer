@@ -1,9 +1,10 @@
 [Unit]
-Description=Direct FLOP Testnet sessions: every 2h (the script enforces the daily cap and balance floor)
+Description=Direct FLOP Testnet benchmark sessions: every 35m (auto-scales spend to faucet budget)
 
 [Timer]
-OnCalendar=*-*-* 00/2:41:00
-RandomizedDelaySec=600
+OnBootSec=3min
+OnUnitInactiveSec=35min
+RandomizedDelaySec=240
 Persistent=true
 
 [Install]
