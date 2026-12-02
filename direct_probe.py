@@ -113,7 +113,8 @@ def rpc_up(c: httpx.Client) -> bool:
 
 # Failures that say nothing about the miner: the chain, the RPC or our wallet.
 INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'disconnected from wss',
-                'ECONNREFUSED', 'ETIMEDOUT', 'genesis', 'Insufficient', 'balance', 'nonce', 'Priority is too low')
+                'ECONNREFUSED', 'ETIMEDOUT', 'genesis', 'Insufficient', 'balance', 'nonce', 'Priority is too low',
+                'no live signed offer matches')
 
 
 def balance_flop(c: httpx.Client) -> float:
