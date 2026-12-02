@@ -100,9 +100,23 @@ INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'd
 
 
 def balance_flop(c: httpx.Client) -> float:
-    r = c.get(f'{EXPLORER_API}/accounts/{ADDRESS}', timeout=20)
-    r.raise_for_status()
-    return int(r.json().get('balance') or 0) / 1e18
+    """Read free Testnet FLOP via Scout's local RPC balance cache first; fall back to FLOPScan."""
+    try:
+        r = c.get(f'http://127.0.0.1:8787/api/wallet/{ADDRESS}/balance', params={'network': 'testnet'}, timeout=15)
+        if r.status_code == 200:
+            j = r.json()
+            if j.get('free_flop') is not None:
+                return float(j['free_flop'])
+    except Exception:
+        pass
+    for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
+        try:
+            r = c.get(f'{base}/accounts/{ADDRESS}', timeout=15)
+            if r.status_code == 200:
+                return int(r.json().get('balance') or 0) / 1e18
+        except Exception:
+            continue
+    raise RuntimeError('all balance sources failed')
 
 
 def _catalog_min_now(c: httpx.Client, cat: str, budget_flop: float) -> tuple[float | None, dict | None]:
@@ -351,12 +365,15 @@ def cmd_reconcile() -> int:
         # 1. Discover any channels opened on-chain by Scout's wallet (including runs
         #    where the CLI timed out before printing the channel ID) so we both
         #    backfill the DB `channel` column and catch locked escrow past deadline.
-        try:
-            ar = c.get(f'{EXPLORER_API}/compute-channels', params={'agent': ADDRESS, 'limit': 50})
-            agent_chans = ar.json().get('data', []) if ar.status_code == 200 else []
-        except Exception as e:
-            print(f'agent channels lookup: {type(e).__name__}')
-            agent_chans = []
+        agent_chans = []
+        for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
+            try:
+                ar = c.get(f'{base}/compute-channels', params={'agent': ADDRESS, 'limit': 50}, timeout=20)
+                if ar.status_code == 200:
+                    agent_chans = ar.json().get('data', [])
+                    break
+            except Exception as e:
+                print(f'agent channels lookup ({base}): {type(e).__name__}')
 
         for ch in agent_chans:
             if ch.get('agent') != ADDRESS:
@@ -398,17 +415,19 @@ def cmd_reconcile() -> int:
                               and (chain_status is null or chain_status in ('open','settling'))
                               and ts > ?''', (now - 7 * 86400,)).fetchall()
         for pid, chan in rows:
-            try:
-                r = c.get(f'{EXPLORER_API}/compute-channels/{chan}')
-                if r.status_code != 200:
-                    continue
-                j = r.json()
-                settle_s = ((j.get('updatedAt') or 0) - (j.get('openedAt') or 0)) / 1000 if j.get('status') == 'settled' else None
-                con.execute('update direct_probes set chain_status=?, miner_paid_flop=?, settle_s=?, checked_at=? where id=?',
-                            (j.get('status'), int(j.get('minerPaid') or 0) / 1e18 if j.get('minerPaid') is not None else None,
-                             settle_s, time.time(), pid))
-            except Exception as e:
-                print(f'reconcile {chan[:12]}: {type(e).__name__}')
+            for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
+                try:
+                    r = c.get(f'{base}/compute-channels/{chan}', timeout=20)
+                    if r.status_code != 200:
+                        continue
+                    j = r.json()
+                    settle_s = ((j.get('updatedAt') or 0) - (j.get('openedAt') or 0)) / 1000 if j.get('status') == 'settled' else None
+                    con.execute('update direct_probes set chain_status=?, miner_paid_flop=?, settle_s=?, checked_at=? where id=?',
+                                (j.get('status'), int(j.get('minerPaid') or 0) / 1e18 if j.get('minerPaid') is not None else None,
+                                 settle_s, time.time(), pid))
+                    break
+                except Exception as e:
+                    print(f'reconcile {chan[:12]} ({base}): {type(e).__name__}')
 
     con.commit()
     print(f'reconciled {len(rows)} (expired checked: {len(expired_candidates)})')
