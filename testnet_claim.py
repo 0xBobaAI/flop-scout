@@ -96,54 +96,65 @@ def main() -> int:
             print(f'faucet status {status}; skip')
             return 0
 
+        # Up to 2 polite attempts when the claim queue is momentarily full (503 faucet_busy).
+        # Any 429, daily cap, success or ambiguous 5xx exits immediately.
         prev_min_nonce = int(st.get('last_nonce') or 0)
-        nonce = st.get('nonce') or str(max(int(time.time() * 1000), prev_min_nonce + 1))
-        save_state({'nonce': nonce, 'last_nonce': int(nonce), 'sent_at': time.time()})
+        for attempt in range(2):
+            nonce = st.get('nonce') if (attempt == 0 and st.get('nonce')) else str(max(int(time.time() * 1000), prev_min_nonce + 1))
+            prev_min_nonce = int(nonce)
+            save_state({'nonce': nonce, 'last_nonce': prev_min_nonce, 'sent_at': time.time()})
 
-        msg = f'flop-faucet-agent/v1|{GENESIS}|{kp.ss58_address}|{nonce}'
-        sig = '0x' + kp.sign(msg.encode('utf-8')).hex()
-        try:
-            r = c.post(f'{FAUCET}/v1/testnet/agent-claims',
-                       json={'address': kp.ss58_address, 'nonce': nonce, 'signature': sig})
-        except httpx.HTTPError as e:
-            print(f'outcome unknown ({type(e).__name__}); nonce {nonce} kept for reconciliation')
+            msg = f'flop-faucet-agent/v1|{GENESIS}|{kp.ss58_address}|{nonce}'
+            sig = '0x' + kp.sign(msg.encode('utf-8')).hex()
+            try:
+                r = c.post(f'{FAUCET}/v1/testnet/agent-claims',
+                           json={'address': kp.ss58_address, 'nonce': nonce, 'signature': sig})
+            except httpx.HTTPError as e:
+                print(f'outcome unknown ({type(e).__name__}); nonce {nonce} kept for reconciliation')
+                return 0
+
+            try:
+                j = r.json() if 'json' in (r.headers.get('content-type') or '') else {'error': f'HTTP {r.status_code}'}
+            except ValueError:
+                j = {'error': r.text[:200]}
+
+            reason = j.get('reason') or ''
+            ra = _parse_retry_after(r, j)
+
+            if r.status_code < 300 and j.get('success'):
+                print(f'OK +{j.get("amount")} FLOP to {kp.ss58_address} tx {j.get("txHash")} ({j.get("status")})')
+                save_state({'last_nonce': prev_min_nonce, 'last_claim_at': time.time()})
+                return 0
+
+            if r.status_code == 429:
+                wait_s = max(ra, 2700.0)  # respect edge/faucet 429 strictly (>= 45m)
+                save_state({'last_nonce': prev_min_nonce, 'retry_after': time.time() + wait_s})
+                print(f'rate-limited 429 ({reason or "edge"}); backing off {int(wait_s // 60)}m (fresh nonce next time)')
+                return 0
+
+            if reason == 'faucet_busy' and attempt == 0:
+                print(f'refused 503 (faucet_busy) attempt 1/2 — retrying once in 10s with fresh nonce')
+                save_state({'last_nonce': prev_min_nonce})
+                time.sleep(10)
+                continue
+
+            if reason in NOTHING_PAID_REASONS:
+                # Nothing was paid or held -> drop pending nonce so next run signs a fresh one.
+                wait_s = max(ra, 1800.0 if reason in ('agent_daily_cap', 'address_cooldown') else 0.0)
+                save_state({'last_nonce': prev_min_nonce, **({'retry_after': time.time() + wait_s} if wait_s else {})})
+                print(f'refused {r.status_code} ({reason}): {(j.get("error") or "")[:180]} — fresh nonce next run')
+                return 0
+
+            if r.status_code >= 500 or reason in ('indexer_unavailable', 'grant_pending'):
+                # Genuinely ambiguous -> keep the same nonce to reconcile.
+                save_state({'nonce': nonce, 'last_nonce': prev_min_nonce, 'sent_at': time.time(),
+                            **({'retry_after': time.time() + ra} if ra else {})})
+                print(f'ambiguous ({r.status_code} {reason}); keeping nonce {nonce} to reconcile')
+                return 0
+
+            save_state({'last_nonce': prev_min_nonce, **({'retry_after': time.time() + ra} if ra else {})})
+            print(f'refused {r.status_code}: {reason} {(j.get("error") or "")[:180]}'.strip())
             return 0
-
-        try:
-            j = r.json() if 'json' in (r.headers.get('content-type') or '') else {'error': f'HTTP {r.status_code}'}
-        except ValueError:
-            j = {'error': r.text[:200]}
-
-        reason = j.get('reason') or ''
-        ra = _parse_retry_after(r, j)
-
-        if r.status_code < 300 and j.get('success'):
-            print(f'OK +{j.get("amount")} FLOP to {kp.ss58_address} tx {j.get("txHash")} ({j.get("status")})')
-            save_state({'last_nonce': int(nonce), 'last_claim_at': time.time()})
-            return 0
-
-        if r.status_code == 429:
-            wait_s = max(ra, 2700.0)  # respect edge/faucet 429 strictly (>= 45m)
-            save_state({'last_nonce': int(nonce), 'retry_after': time.time() + wait_s})
-            print(f'rate-limited 429 ({reason or "edge"}); backing off {int(wait_s // 60)}m (fresh nonce next time)')
-            return 0
-
-        if reason in NOTHING_PAID_REASONS:
-            # Nothing was paid or held -> drop pending nonce so next run signs a fresh one.
-            wait_s = max(ra, 1800.0 if reason in ('agent_daily_cap', 'address_cooldown') else 0.0)
-            save_state({'last_nonce': int(nonce), **({'retry_after': time.time() + wait_s} if wait_s else {})})
-            print(f'refused {r.status_code} ({reason}): {(j.get("error") or "")[:180]} — fresh nonce next run')
-            return 0
-
-        if r.status_code >= 500 or reason in ('indexer_unavailable', 'grant_pending'):
-            # Genuinely ambiguous -> keep the same nonce to reconcile.
-            save_state({'nonce': nonce, 'last_nonce': int(nonce), 'sent_at': time.time(),
-                        **({'retry_after': time.time() + ra} if ra else {})})
-            print(f'ambiguous ({r.status_code} {reason}); keeping nonce {nonce} to reconcile')
-            return 0
-
-        save_state({'last_nonce': int(nonce), **({'retry_after': time.time() + ra} if ra else {})})
-        print(f'refused {r.status_code}: {reason} {(j.get("error") or "")[:180]}'.strip())
     return 0
 
 
