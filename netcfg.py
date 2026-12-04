@@ -17,18 +17,25 @@ _DEFAULTS = {
         'explorer': 'https://explorer.devnet.flop.network',
         'rpc': 'https://rpc.devnet.flop.network',
         'gateway': 'https://api.flop.network/v1',
+        'broker': 'https://api.flop.network/v1',
     },
     'testnet': {
         'explorer': 'https://testnet.flopscan.io',
         'rpc': 'https://testnet.flop.network',
         'gateway': 'https://gateway.testnet.flop.network/v1',
+        'broker': 'https://broker.testnet.flop.network/v1',
     },
 }[NETWORK]
 
 EXPLORER = os.getenv('FLOP_EXPLORER_URL', _DEFAULTS['explorer']).rstrip('/')
 EXPLORER_API = f'{EXPLORER}/api'
 RPC_URL = os.getenv('FLOP_RPC_URL', _DEFAULTS['rpc']).rstrip('/')
+# Catalog/discovery (models, priced miners, datacenters, /models/estimate).
 GATEWAY_URL = os.getenv('FLOP_BASE_URL', _DEFAULTS['gateway']).rstrip('/')
+# Inference/key endpoint (chat/completions, /keys/me). On Testnet this is the
+# sponsored broker at broker.testnet.flop.network/v1 while the model catalog
+# lives at gateway.testnet.flop.network/v1.
+BROKER_URL = os.getenv('FLOP_BROKER_URL', _DEFAULTS['broker']).rstrip('/')
 
 # Devnet faucet: POST /fund, 25 FLOP. Its own host since Testnet opened.
 FAUCET_URL = os.getenv('FLOP_FAUCET_URL', 'https://faucet.devnet.flop.network').rstrip('/')

@@ -4,6 +4,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const FLOP_API = window.FLOP_API || 'https://api.flop.network';
+const FLOP_BROKER = window.FLOP_BROKER || FLOP_API;
 const FAUCET = window.FLOP_FAUCET || 'https://faucet.devnet.flop.network';
 const T_FAUCET = window.FLOP_TESTNET_FAUCET || 'https://faucet.flop.network';
 const T_GENESIS = window.FLOP_TESTNET_GENESIS || '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
@@ -156,7 +157,7 @@ async function refreshBalance(silent) {
     const fk = effectiveFlopKey();
     if (fk) {
       reqs.push(
-        fetch(FLOP_API + '/v1/keys/me', { headers: { Authorization: 'Bearer ' + fk } })
+        fetch(FLOP_BROKER + '/v1/keys/me', { headers: { Authorization: 'Bearer ' + fk } })
           .then(r => r.ok ? r.json() : null).catch(() => null)
       );
     }
@@ -450,7 +451,7 @@ function walletView(justCreated) {
     </div>
     <div class="note" id="wClaimOut" hidden></div>
     <p class="note" id="wLog">${NET === 'testnet'
-      ? 'Testnet gateway keys are issued by FLOP Labs only; paste one in Keys below if you have it.'
+      ? 'Get a free reusable Testnet API key (10 FLOP/day) at <a href="https://broker.testnet.flop.network/" target="_blank" rel="noopener">broker.testnet.flop.network ↗</a> and paste it in Keys below.'
       : 'Devnet faucet + gateway key, signed locally.'}</p>
     ${payModeSection()}
     ${flopKeyBox()}

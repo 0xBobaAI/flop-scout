@@ -198,7 +198,7 @@ def _priced_miners(model_id: str) -> list:
     return []
 
 
-_prober = probes.Prober(client, db, db_lock, llm.FLOP_URL, llm.flop_key,
+_prober = probes.Prober(client, db, db_lock, llm.INFERENCE_URL, llm.flop_key,
                         lambda: llm.flop_models(client), _priced_miners)
 
 _hits = defaultdict(deque)       # ip -> timestamps
@@ -480,7 +480,7 @@ async def _key_accepted(key: str) -> tuple[bool, float]:
                 accepted = False
                 try:
                     async with httpx.AsyncClient(timeout=8) as probe:
-                        pr = await probe.get(f'{llm.FLOP_URL}/keys/me',
+                        pr = await probe.get(f'{llm.INFERENCE_URL}/keys/me',
                                              headers={'Authorization': f'Bearer {key}'})
                     accepted = pr.status_code == 200
                 except Exception:

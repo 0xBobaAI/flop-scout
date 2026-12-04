@@ -9,6 +9,10 @@ import flop_gateway
 import netcfg
 from flop_gateway import FLOP_URL
 
+# Chat completions & /keys/me go to the broker endpoint on Testnet
+# (`broker.testnet.flop.network/v1`), while the model catalog stays on FLOP_URL.
+INFERENCE_URL = netcfg.BROKER_URL
+
 BASE = Path(__file__).parent
 _wallet = BASE / '.wallet.json'
 
@@ -62,7 +66,7 @@ def flop_key_model() -> str:
 
 
 def default_flop_model() -> str:
-    return flop_key_model() or DEFAULT_FLOP_MODEL
+    return flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else DEFAULT_FLOP_MODEL)
 
 
 # The devnet key is scoped to this model. If the live catalogue is unreachable
@@ -160,11 +164,10 @@ async def complete(c, model_id, messages, max_tokens, keys, tries=4, budget=200)
     provider, model = model_id.split(':', 1)
     if provider == 'flop':
         own = (keys.get('flop') or '').strip()
-        url, key = FLOP_URL, own or flop_key()
-        # Scout's own key works for one model only. Requests that name the old
-        # hard-coded default (every client built before scoped keys) are sent
-        # with the model the key actually allows instead of failing with 401.
-        scoped = '' if own else flop_key_model()
+        url, key = INFERENCE_URL, own or flop_key()
+        # Legacy default qwen2.5-0.5b is devnet-only; map it onto a live model
+        # on Testnet or onto Scout's scoped devnet model.
+        scoped = '' if own else (flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else ''))
         if scoped and model == DEFAULT_FLOP_MODEL:
             model = scoped
     elif provider == 'openrouter':

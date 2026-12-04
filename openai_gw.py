@@ -104,8 +104,8 @@ def _explain_auth(out: dict, status: int, provider: str, paid_by: str) -> tuple[
         err['message'] = (f"Scout has no working FLOP {netcfg.LABEL} key right now, so the free tier cannot run. "
                           'Pass your own FLOP key as the API key.')
         return out, 503
-    err['message'] = ('The FLOP gateway rejected this key: it is wrong or expired (wallet keys last at most 24h). '
-                      f'Check it with GET {llm.FLOP_URL}/keys/me (keys are per network: this is {netcfg.LABEL}).')
+    err['message'] = ('The FLOP gateway rejected this key: it is wrong or expired. '
+                      f'Check it with GET {llm.INFERENCE_URL}/keys/me (keys are per network: this is {netcfg.LABEL}).')
     return out, status
 
 
@@ -213,9 +213,8 @@ async def chat(request: Request):
             pin, why = want, 'requested by the caller'
 
     if paid_by == 'scout' and provider == 'flop':
-        # Scout's enrolled key is scoped to one model; the legacy default name
-        # is mapped onto it rather than returned as 401 model_not_allowed.
-        scoped = llm.flop_key_model()
+        # Map legacy devnet default model onto Scout's scoped model or Testnet default.
+        scoped = llm.flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else '')
         if scoped and upstream_model == llm.DEFAULT_FLOP_MODEL:
             upstream_model = scoped
 
@@ -224,7 +223,7 @@ async def chat(request: Request):
     stream = bool(up.get('stream'))
     if stream and provider == 'flop':
         up.setdefault('stream_options', {'include_usage': True})
-    url = (llm.FLOP_URL if provider == 'flop' else llm.OPENROUTER_URL) + '/chat/completions'
+    url = (llm.INFERENCE_URL if provider == 'flop' else llm.OPENROUTER_URL) + '/chat/completions'
     headers = {'Authorization': f'Bearer {upstream_key}', 'Content-Type': 'application/json'}
     if pin:
         headers['x-flop-miner'] = pin
