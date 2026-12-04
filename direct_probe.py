@@ -301,8 +301,9 @@ def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
                 offers = []
             if not offers:
                 continue
-            min_raw = min((int((z.get('offer') or {}).get('minEscrow') or 10**22) for z in offers), default=10**22)
-            req_min = round(min_raw / 1e18, 6)
+            min_raw = min((int((z.get('offer') or {}).get('minEscrow') or 10**25) for z in offers), default=10**25)
+            relay_min_raw = int(rt.get('minEscrowRaw') or 0)
+            req_min = round(max(min_raw, relay_min_raw) / 1e18, 6)
             if req_min > cap:
                 continue
             out.append({
@@ -429,16 +430,25 @@ def cmd_run() -> int:
             print(f'spend plan: balance={bal:.4f} spent_24h={spent_24h:.2f}/{daily_target:.2f} -> wait for refill')
             return 0
 
-        # Allow catalogs up to min(spendable, MAX_SESSION_FLOP) so tensormesh can be
-        # picked when its min_flop_now fits our balance, while using target_escrow
-        # when the chosen miner's minEscrow is smaller (e.g. relay miners at 0.01).
-        cands = candidates(c, min(spendable, max(target_escrow, 4.0 if spendable >= 4.0 else target_escrow)))
-        m = pick(con, cands)
+        # Pass full spendable balance (up to MAX_SESSION_FLOP) so when chain fee
+        # spikes push miner minimums to 5-9 FLOP we can still run a session rather
+        # than sitting idle at 10 FLOP.
+        cands = candidates(c, min(spendable, MAX_SESSION_FLOP))
+        # Prefer normal-sized sessions (<= 4 FLOP) when available so 10 FLOP spans
+        # several miners; fall back to higher-minimum miners (e.g. 8 FLOP) when
+        # fees are elevated.
+        cheap = [x for x in cands if float(x.get('minEscrowFlop') or 0) <= 4.0]
+        m = pick(con, cheap) or pick(con, cands)
         if not m:
             print(f'no eligible miner within {spendable:.2f} FLOP ({len(cands)} ready)')
             return 0
 
-        escrow = max(float(m.get('minEscrowFlop') or 0.0), target_escrow)
+        min_req = float(m.get('minEscrowFlop') or 0.0)
+        escrow = max(min_req, target_escrow)
+        # If taking a higher-minimum session leaves a small remainder that won't
+        # reach another session soon, sweep the full spendable balance in one turn.
+        if spendable <= 20.0 and (spendable - escrow) < max(MIN_SESSION_FLOP, min_req * 0.5):
+            escrow = spendable
         escrow = round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
         if bal < escrow + FEE_RESERVE:
             print(f'balance {bal:.4f} FLOP < {escrow + FEE_RESERVE:.2f} needed; skip until faucet refills')
