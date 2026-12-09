@@ -11,7 +11,6 @@
 //        --max-flop <N> --max-tokens <N> --max-duration <S> --via <auto|offer|force>
 //        --indexer <URL> --prompt <TEXT>
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 
 const GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC = process.env.FLOP_TESTNET_RPC_URL || "wss://testnet.flop.network";
@@ -77,9 +76,8 @@ if (relayMatch) {
   };
 }
 
-const require = createRequire("/opt/flop-cli/app/node_modules/@flop-labs/cli/package.json");
-const { Keyring } = await import(require.resolve("@polkadot/keyring"));
-const { cryptoWaitReady } = await import(require.resolve("@polkadot/util-crypto"));
+const { Keyring } = await import("/opt/flop-cli/app/node_modules/@polkadot/keyring/index.js");
+const { cryptoWaitReady } = await import("/opt/flop-cli/app/node_modules/@polkadot/util-crypto/index.js");
 const sdk = await import("/opt/flop-cli/app/node_modules/@flop-labs/sdk/dist/index.js");
 
 await cryptoWaitReady();
