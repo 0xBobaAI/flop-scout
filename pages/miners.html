@@ -4,6 +4,7 @@
     <p>Settlement, price and capacity for every miner on the network.</p>
   </div>
   <div class="mb-net">
+    <a class="btn small ghost" href="/docs/api-mcp" style="border-color:var(--teal);color:var(--teal-ink)">Free Testnet</a>
     <span class="dot" id="netDot"></span><span class="mono" id="netName">FLOP network</span>
     <span class="mono c-muted" id="updated">loading…</span>
   </div>
@@ -27,38 +28,6 @@
   <div class="kpi"><b id="kCountries">—</b><span>countries</span></div>
 </section>
 
-<section class="qc-bar" aria-label="Quick connect">
-  <div class="qc-head">
-    <div>
-      <span class="kind">Free Testnet</span>
-      <strong>Drop-in OpenAI <code>/v1</code> broker &amp; remote MCP server</strong>
-      <span class="c-muted">— no signup or API key required.</span>
-    </div>
-    <div class="qc-actions">
-      <button class="btn small ghost" id="jumpScout" type="button">Scout Benchmarks</button>
-      <a class="btn small primary" href="/answer">Ask Cited Answer</a>
-    </div>
-  </div>
-  <div class="qc-grid">
-    <div class="qc-item">
-      <span class="qc-lbl">OpenAI SDK / Cursor / Cherry Studio</span>
-      <div class="qc-row">
-        <code class="qc-code">https://flopscout.com/v1</code>
-        <button class="btn small ghost qc-copy" type="button" data-copy="https://flopscout.com/v1">Copy URL</button>
-        <button class="btn small ghost qc-copy" type="button" data-copy='curl -s https://flopscout.com/v1/chat/completions -H "Content-Type: application/json" -d '\''{"model":"flop:qwen/qwen3-14b","messages":[{"role":"user","content":"Hello FLOP!"}]}'\'''>Copy curl</button>
-      </div>
-    </div>
-    <div class="qc-item">
-      <span class="qc-lbl">MCP Server (<code>com.flopscout/scout</code>)</span>
-      <div class="qc-row">
-        <code class="qc-code">https://flopscout.com/mcp</code>
-        <button class="btn small ghost qc-copy" type="button" data-copy="https://flopscout.com/mcp">Copy URL</button>
-        <button class="btn small ghost qc-copy" type="button" data-copy='{"type":"http","url":"https://flopscout.com/mcp"}'>Copy JSON</button>
-      </div>
-    </div>
-  </div>
-</section>
-
 <nav class="tabs" role="tablist" aria-label="Views">
   <button class="tab on" role="tab" data-tab="board" aria-selected="true" type="button">Miners <span class="chip-cnt" id="tMiners"></span></button>
   <button class="tab" role="tab" data-tab="movers" aria-selected="false" type="button">24h movers <span class="chip-cnt" id="tMovers"></span></button>
@@ -70,10 +39,10 @@
 <section class="panel on" id="p-board" role="tabpanel">
   <div class="toolbar">
     <div class="chips" id="showChips">
-      <button class="chip on" data-show="priced" type="button">Priced <span class="chip-cnt" id="cntPriced">—</span></button>
+      <button class="chip on" data-show="all" type="button">All <span class="chip-cnt" id="cntAll">—</span></button>
+      <button class="chip" data-show="priced" type="button">Priced <span class="chip-cnt" id="cntPriced">—</span></button>
       <button class="chip" data-show="sessions" type="button">With sessions <span class="chip-cnt" id="cntSessions">—</span></button>
       <button class="chip" data-show="verified" type="button">Scout verified <span class="chip-cnt" id="cntVerified">—</span></button>
-      <button class="chip" data-show="all" type="button">All <span class="chip-cnt" id="cntAll">—</span></button>
     </div>
     <div class="selects">
       <label for="modelFilter">Model</label><select id="modelFilter"></select>

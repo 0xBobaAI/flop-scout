@@ -27,38 +27,10 @@ DOCS = {
 <p>Independent tool, not affiliated with FLOP Labs and not a competitor to FLOP's documentation assistant.</p>
 '''),
 
-    'quick-start': ('Start here', 'Quick start', 'Connect via OpenAI SDK, MCP, or REST.', '''
-<h2>1. OpenAI-compatible chat (/v1)</h2>
-<p>Point any OpenAI client, IDE or Cherry Studio at Scout. Pass a Scout member key (<code>sk_…</code>), your own FLOP key (<code>flop_…</code>, available in the topbar wallet panel), or an OpenRouter key.</p>
-<div class="codewrap">
-  <button class="btn small copybtn" type="button" data-copy="">Copy</button>
-  <pre class="code" data-lang="python">from openai import OpenAI
-
-client = OpenAI(
-    base_url="https://flopscout.com/v1",
-    api_key="sk_...",   # or your flop_... / OpenRouter key
-)
-res = client.chat.completions.create(
-    model="flop:qwen/qwen3-14b",
-    messages=[{"role": "user", "content": "Explain proof of inference in 3 lines."}],
-    extra_headers={"X-Scout-Miner": "auto"},  # optional: pin top-scored miner
-)</pre>
-</div>
-<p>In <strong>Cherry Studio</strong>: Settings → Model Provider → Add (OpenAI) → API Host <code>https://flopscout.com</code> (without <code>/v1</code>) → API Key <code>sk_…</code> or <code>flop_…</code> → Sync models.</p>
-<h2>2. MCP server (10 tools)</h2>
-<p>Add <code>https://flopscout.com/mcp</code> (Streamable HTTP) to Claude, Cursor or Cherry Studio:</p>
-<div class="codewrap">
-  <button class="btn small copybtn" type="button" data-copy="">Copy</button>
-  <pre class="code" data-lang="json">{
-  "mcpServers": {
-    "flop-scout": {
-      "type": "streamableHttp",
-      "url": "https://flopscout.com/mcp"
-    }
-  }
-}</pre>
-</div>
-<h2>3. Quote &amp; cited answer</h2>
+    'quick-start': ('Start here', 'Quick start', 'Quote a request, ask a cited question, or read a page.', '''
+<h2>1. Free Testnet /v1 &amp; MCP</h2>
+<p>Looking for the drop-in OpenAI-compatible broker (<code>https://flopscout.com/v1</code>) or remote MCP server (<code>https://flopscout.com/mcp</code>)? See the dedicated <a href="/docs/api-mcp">Free Testnet API &amp; MCP</a> guide.</p>
+<h2>2. Quote &amp; cited answer</h2>
 <p>Price a search + answer job before running it. Adding <code>q</code> and <code>model</code> includes the FLOP gateway's zero-spend estimate of the miner's cost (floor and typical).</p>
 <div class="codewrap">
   <button class="btn small copybtn" type="button" data-copy="POST /api/quote">Copy</button>
@@ -76,7 +48,7 @@ res = client.chat.completions.create(
 
 → { "answers": [ … ], "sources": [ … ], "pricing": { … } }</pre>
 </div>
-<h2>4. Read one page</h2>
+<h2>3. Read one page</h2>
 <p><code>POST /api/read</code> fetches one public URL as clean Markdown with no search and no model. Repeat reads within 10 minutes are free from cache.</p>
 <div class="codewrap">
   <button class="btn small copybtn" type="button" data-copy="POST /api/read">Copy</button>
@@ -89,7 +61,53 @@ res = client.chat.completions.create(
     "final_url": "…", "http_status": 200, "pricing": { "total_flop": 0.001 } }</pre>
 </div>
 <h2>Next</h2>
-<p>See the full <a href="/docs/endpoints">endpoint list</a>, <a href="/docs/limits">limits</a> and <a href="/docs/pricing">pricing</a>.</p>
+<p>See the <a href="/docs/api-mcp">Free Testnet API &amp; MCP</a> guide, full <a href="/docs/endpoints">endpoint list</a>, <a href="/docs/limits">limits</a> and <a href="/docs/pricing">pricing</a>.</p>
+'''),
+
+    'api-mcp': ('API / MCP', 'Free Testnet API & MCP', 'Drop-in OpenAI /v1 broker and remote MCP server — no signup or API key required on Testnet.', '''
+<h2>Free Testnet broker (/v1)</h2>
+<p>Flop Scout exposes a drop-in OpenAI-compatible broker on FLOP Testnet at <code>https://flopscout.com/v1</code>. No signup or API key is required on the free tier (or pass a Scout member key <code>sk_…</code>, your own <code>flop_…</code> key, or an OpenRouter key).</p>
+<div class="codewrap">
+  <button class="btn small copybtn" type="button" data-copy="">Copy</button>
+  <pre class="code" data-lang="python">from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://flopscout.com/v1",
+    api_key="free",   # or sk_... / flop_... / OpenRouter key
+)
+res = client.chat.completions.create(
+    model="flop:qwen/qwen3-14b",
+    messages=[{"role": "user", "content": "Explain proof of inference in 3 lines."}],
+)
+print(res.choices[0].message.content)</pre>
+</div>
+<h3>Quick curl test</h3>
+<div class="codewrap">
+  <button class="btn small copybtn" type="button" data-copy="">Copy</button>
+  <pre class="code" data-lang="bash">curl -s https://flopscout.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"flop:qwen/qwen3-14b","messages":[{"role":"user","content":"Hello FLOP!"}]}'</pre>
+</div>
+<h3>Cursor / Cherry Studio / Cline</h3>
+<ul>
+  <li><strong>Base URL:</strong> <code>https://flopscout.com/v1</code> (in <strong>Cherry Studio</strong> set API Host to <code>https://flopscout.com</code> without <code>/v1</code>)</li>
+  <li><strong>API Key:</strong> any placeholder like <code>free</code> (or your <code>sk_…</code> / <code>flop_…</code> key)</li>
+  <li><strong>Models:</strong> <code>GET /v1/models</code> lists live FLOP Testnet models (e.g. <code>flop:qwen/qwen3-14b</code>, <code>flop:qwen/qwen3-8b</code>, <code>flop:qwen/qwen3-32b-fp8</code>)</li>
+  <li><strong>Optional miner pinning:</strong> pass header <code>X-Scout-Miner: auto</code> or a specific SS58 address (requires an owner key upstream)</li>
+</ul>
+<h2>Remote MCP server (/mcp)</h2>
+<p>Listed in the official MCP Registry as <code>com.flopscout/scout</code> and on Glama. Connect via Streamable HTTP at <code>https://flopscout.com/mcp</code> (10 tools: search, page read, quotes, miner rankings, alerts):</p>
+<div class="codewrap">
+  <button class="btn small copybtn" type="button" data-copy="">Copy</button>
+  <pre class="code" data-lang="json">{
+  "mcpServers": {
+    "flop-scout": {
+      "type": "streamableHttp",
+      "url": "https://flopscout.com/mcp"
+    }
+  }
+}</pre>
+</div>
 '''),
 
     'endpoints': ('API reference', 'Endpoints', 'Every route Scout exposes.', '''
@@ -223,6 +241,6 @@ res = client.chat.completions.create(
 }
 
 # Sidebar group order; the group's pages keep their DOCS insertion order.
-DOCS_GROUPS = ['Start here', 'API reference', 'Pricing', 'FAQ', 'About']
+DOCS_GROUPS = ['Start here', 'API / MCP', 'API reference', 'Pricing', 'FAQ', 'About']
 
 DOCS_SCRIPTS = {'pricing': ['pricing.js']}

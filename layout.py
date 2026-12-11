@@ -28,7 +28,6 @@ except Exception:          # a page must still render if the registry breaks
 NAV = [
     ('/', 'Miners', 'Miners'),
     ('/answer', 'Answer', 'Answers'),
-    ('/docs/quick-start', 'API / MCP', 'API / MCP'),
     ('/analytics', 'Analytics', 'Analytics'),
     ('/docs', 'Docs', 'Docs'),
 ]

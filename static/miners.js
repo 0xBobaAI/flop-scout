@@ -13,7 +13,7 @@ const cname = cc => cc === 'ZZ' ? 'Undisclosed' : ((COUNTRY && cc ? COUNTRY.of(c
 let DATA = null;
 let BENCH = null;           // /api/probes/direct payload
 let ROUTER = {};            // address -> router row
-let SHOW = 'priced';
+let SHOW = 'all';
 let F_MODEL = '';
 let F_COUNTRY = '';
 let F_ADDR = '';
@@ -484,20 +484,6 @@ async function load() {
     else $('updated').textContent = 'refresh failed, showing last data';
   }
 }
-
-document.querySelectorAll('.qc-copy').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const txt = btn.dataset.copy || '';
-    if (!txt) return;
-    navigator.clipboard?.writeText(txt).then(() => toast('Copied')).catch(() => toast('Copy failed'));
-  });
-});
-const _jumpScout = $('jumpScout');
-if (_jumpScout) _jumpScout.addEventListener('click', () => {
-  openTab('scout');
-  const t = document.querySelector('.tab[data-tab="scout"]');
-  if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-});
 
 load();
 setInterval(load, 120000);
