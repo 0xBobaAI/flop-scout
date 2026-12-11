@@ -54,13 +54,13 @@ MAILBOX_URL = os.getenv('FLOP_TESTNET_MAILBOX_URL', 'https://mailbox.testnet.flo
 
 # Spending / scaling controls (0 = auto-scale from live wallet balance)
 DAILY_TARGET_OVERRIDE = float(os.getenv('DIRECT_PROBE_DAILY_TARGET_FLOP', '0'))
-PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '36'))
+PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '240'))
 MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '1.8'))
-MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '20.0'))
+MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '100.0'))
 DUST_MIN_FLOP = 0.05        # smallest remainder worth burning to empty the wallet
 FEE_RESERVE = 0.12          # keep enough for tx fees even at 4-6x fee multiplier
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
-FAIL_COOLDOWN_S = 3 * 3600  # retry a failed miner after 3h
+FAIL_COOLDOWN_S = 30 * 60   # retry a failed miner after 30m
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))
 
 # Diverse, strictly verifiable short benchmark prompts:
@@ -170,11 +170,20 @@ def db():
 
 def rpc_up(c: httpx.Client) -> bool:
     """The CLI needs the public RPC; when it is down the run is skipped, not blamed on a miner."""
-    try:
-        r = c.post(RPC, json={'jsonrpc': '2.0', 'id': 1, 'method': 'chain_getBlockHash', 'params': [0]}, timeout=12)
-        return r.status_code == 200 and r.json().get('result') == GENESIS
-    except Exception:
+    for attempt in range(2):
+        try:
+            r = c.post(RPC, json={'jsonrpc': '2.0', 'id': 1, 'method': 'chain_getBlockHash', 'params': [0]}, timeout=12)
+            if r.status_code == 200 and r.json().get('result') == GENESIS:
+                return True
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(2)
+                continue
+        except Exception:
+            if attempt == 0:
+                time.sleep(2)
+                continue
         return False
+    return False
 
 
 # Failures that say nothing about the miner: the chain, the RPC or our wallet.
@@ -209,14 +218,10 @@ def balance_flop(c: httpx.Client) -> float:
 def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float]:
     """Compute `(daily_target_flop, session_escrow_flop)` from live balance.
 
-    - Regular agent lane (<= 20 FLOP balance): spend EVERY spendable FLOP on the
-      wallet without waiting on a synthetic 24h cap — the faucet itself caps
-      refills at 10 FLOP per rolling 24h, so burning down to fee reserve keeps
-      the wallet immediately ready for the next refill and never leaves FLOP
-      sitting idle.
-    - Large balance (> 20 FLOP, e.g. 500-2000 FLOP/week linked grant): scale
-      daily target to `spendable / 5.5` so the full weekly grant is spent evenly
-      within ~5.5 days in 3.5-20 FLOP sessions across diverse miners.
+    Agent faucet refills scale at 2x finalized compute-channel spend up to
+    1000 FLOP per rolling 24h (with no address cooldown on refills). So we
+    actively spend every spendable FLOP across diverse miners in right-sized
+    sessions so refills compound quickly up to the daily cap.
     """
     if spendable < DUST_MIN_FLOP:
         return 0.0, 0.0
@@ -227,31 +232,26 @@ def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float
         if remaining_today < DUST_MIN_FLOP:
             return daily_target, 0.0
         room = min(spendable, remaining_today)
-    elif spendable > 20.0:
-        daily_target = round(max(15.0, spendable / 5.5), 2)
-        remaining_today = max(0.0, daily_target - spent_24h)
-        if remaining_today < DUST_MIN_FLOP:
-            return daily_target, 0.0
-        room = min(spendable, remaining_today)
     else:
-        # Never pause while spendable FLOP sits on the wallet.
+        # Never throttle while spendable FLOP sits on the wallet.
         daily_target = round(spent_24h + spendable, 2)
         room = spendable
 
     if room < DUST_MIN_FLOP:
         return daily_target, 0.0
 
-    if spendable > 20.0:
-        # Spread large weekly balance across ~18 sessions/day (3.5 .. MAX_SESSION_FLOP).
-        step = max(3.5, min(MAX_SESSION_FLOP, round(daily_target / 18.0, 2)))
-        escrow = min(room, step)
+    if room <= MIN_SESSION_FLOP + 0.6:
+        # Close out the remainder cleanly in one session so no dust sits idle.
+        escrow = round(room, 3)
+    elif room <= 15.0:
+        # Spread ~10 FLOP grant across ~3 diverse miners (~3.3 FLOP each).
+        escrow = round(min(4.0, max(MIN_SESSION_FLOP, room / 3.0)), 2)
+    elif room <= 80.0:
+        # Spread 15-80 FLOP across ~4 diverse miners (5-15 FLOP each).
+        escrow = round(min(15.0, max(5.0, room / 4.0)), 2)
     else:
-        # Spread 10 FLOP daily grant across ~4-5 different miners (~2.0-2.5 FLOP each).
-        if room <= MIN_SESSION_FLOP + 0.6:
-            # Close out the remainder cleanly in one session so no dust sits idle.
-            escrow = round(room, 3)
-        else:
-            escrow = round(min(3.5, max(MIN_SESSION_FLOP, room / 4.0)), 2)
+        # Large compounded balance (>80 FLOP): spread across ~5 miners up to MAX_SESSION_FLOP.
+        escrow = round(min(MAX_SESSION_FLOP, max(15.0, room / 5.0)), 2)
 
     return daily_target, round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
 
@@ -484,16 +484,18 @@ def cmd_run() -> int:
         # spikes push miner minimums to 5-9 FLOP we can still run a session rather
         # than sitting idle at 10 FLOP.
         cands = candidates(c, min(spendable, MAX_SESSION_FLOP))
-        # Prefer normal-sized sessions (<= 4 FLOP) when available so 10 FLOP spans
-        # several miners; fall back to higher-minimum miners (e.g. 8 FLOP) when
-        # fees are elevated.
-        cheap = [x for x in cands if float(x.get('minEscrowFlop') or 0) <= 4.0]
-        ordered = rank_candidates(con, cheap)
-        seen_miners = {x['miner'] for x in ordered}
-        for x in rank_candidates(con, cands):
-            if x['miner'] not in seen_miners:
-                ordered.append(x)
-                seen_miners.add(x['miner'])
+        # Prefer normal-sized sessions (<= 4 FLOP) on small balances so 10 FLOP
+        # spans several miners; on larger balances rank all candidates evenly.
+        if spendable <= 15.0:
+            cheap = [x for x in cands if float(x.get('minEscrowFlop') or 0) <= 4.0]
+            ordered = rank_candidates(con, cheap)
+            seen_miners = {x['miner'] for x in ordered}
+            for x in rank_candidates(con, cands):
+                if x['miner'] not in seen_miners:
+                    ordered.append(x)
+                    seen_miners.add(x['miner'])
+        else:
+            ordered = rank_candidates(con, cands)
         if not ordered:
             print(f'no eligible miner within {spendable:.2f} FLOP ({len(cands)} ready)')
             return 0
