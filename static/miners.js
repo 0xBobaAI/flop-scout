@@ -485,5 +485,19 @@ async function load() {
   }
 }
 
+document.querySelectorAll('.qc-copy').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const txt = btn.dataset.copy || '';
+    if (!txt) return;
+    navigator.clipboard?.writeText(txt).then(() => toast('Copied')).catch(() => toast('Copy failed'));
+  });
+});
+const _jumpScout = $('jumpScout');
+if (_jumpScout) _jumpScout.addEventListener('click', () => {
+  openTab('scout');
+  const t = document.querySelector('.tab[data-tab="scout"]');
+  if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
 load();
 setInterval(load, 120000);
