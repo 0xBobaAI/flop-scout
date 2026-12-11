@@ -27,6 +27,38 @@
   <div class="kpi"><b id="kCountries">—</b><span>countries</span></div>
 </section>
 
+<section class="qc-bar" aria-label="Quick connect">
+  <div class="qc-head">
+    <div>
+      <span class="kind">Free Testnet</span>
+      <strong>Drop-in OpenAI <code>/v1</code> broker &amp; remote MCP server</strong>
+      <span class="c-muted">— no signup or API key required.</span>
+    </div>
+    <div class="qc-actions">
+      <button class="btn small ghost" id="jumpScout" type="button">Scout Benchmarks</button>
+      <a class="btn small primary" href="/answer">Ask Cited Answer</a>
+    </div>
+  </div>
+  <div class="qc-grid">
+    <div class="qc-item">
+      <span class="qc-lbl">OpenAI SDK / Cursor / Cherry Studio</span>
+      <div class="qc-row">
+        <code class="qc-code">https://flopscout.com/v1</code>
+        <button class="btn small ghost qc-copy" type="button" data-copy="https://flopscout.com/v1">Copy URL</button>
+        <button class="btn small ghost qc-copy" type="button" data-copy='curl -s https://flopscout.com/v1/chat/completions -H "Content-Type: application/json" -d '\''{"model":"flop:qwen/qwen3-14b","messages":[{"role":"user","content":"Hello FLOP!"}]}'\'''>Copy curl</button>
+      </div>
+    </div>
+    <div class="qc-item">
+      <span class="qc-lbl">MCP Server (<code>com.flopscout/scout</code>)</span>
+      <div class="qc-row">
+        <code class="qc-code">https://flopscout.com/mcp</code>
+        <button class="btn small ghost qc-copy" type="button" data-copy="https://flopscout.com/mcp">Copy URL</button>
+        <button class="btn small ghost qc-copy" type="button" data-copy='{"type":"http","url":"https://flopscout.com/mcp"}'>Copy JSON</button>
+      </div>
+    </div>
+  </div>
+</section>
+
 <nav class="tabs" role="tablist" aria-label="Views">
   <button class="tab on" role="tab" data-tab="board" aria-selected="true" type="button">Miners <span class="chip-cnt" id="tMiners"></span></button>
   <button class="tab" role="tab" data-tab="movers" aria-selected="false" type="button">24h movers <span class="chip-cnt" id="tMovers"></span></button>
@@ -68,21 +100,4 @@
 
 <section class="panel" id="p-scout" role="tabpanel" hidden>
   <div id="leader"></div>
-</section>
-
-<section class="card" style="margin-top:24px;padding:18px" aria-label="Quick connect">
-  <p class="eyebrow" style="margin:0 0 6px">Connect in 10 seconds · Free FLOP Testnet</p>
-  <h2 style="margin:0 0 8px;font-size:1.05rem">Use Flop Scout as an OpenAI-compatible broker or MCP server</h2>
-  <p class="c-muted" style="margin:0 0 12px;font-size:.9rem">No signup or API key required on Testnet. Point Cursor, Cherry Studio, Cline, or the OpenAI SDK at <code>/v1</code>, or connect any MCP client to <code>/mcp</code>.</p>
-  <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-    <div>
-      <div class="mono" style="font-size:.8rem;margin-bottom:4px">OpenAI SDK / Cursor / Cherry Studio</div>
-      <pre class="mono" style="margin:0;padding:10px;border-radius:8px;overflow:auto;font-size:.8rem;background:var(--bg-soft,rgba(127,127,127,.08))">base_url = "https://flopscout.com/v1"
-model    = "flop:qwen/qwen3-14b"</pre>
-    </div>
-    <div>
-      <div class="mono" style="font-size:.8rem;margin-bottom:4px">MCP Server (com.flopscout/scout)</div>
-      <pre class="mono" style="margin:0;padding:10px;border-radius:8px;overflow:auto;font-size:.8rem;background:var(--bg-soft,rgba(127,127,127,.08))">{ "type": "http", "url": "https://flopscout.com/mcp" }</pre>
-    </div>
-  </div>
 </section>

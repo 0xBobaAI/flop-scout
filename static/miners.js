@@ -32,8 +32,7 @@ const COLS = [
   { key: 'miner',   label: 'Miner',      sort: null },
   { key: 'country', label: 'Region',     sort: m => country(m) || (m.country_candidates?.length ? '~~' : '~~~'), tip: 'region', asc: true },
   { key: 'score',   label: 'Score',      sort: m => score(m) ?? -1, tip: 'score' },
-  { key: 'settled', label: 'Settled 24h', sort: m => settled24(m) ?? -1 },
-  { key: 'indep',   label: 'Independent', sort: m => indep24(m) ?? -1 },
+  { key: 'settled', label: 'Settled 24h', sort: m => indep24(m) ?? settled24(m) ?? -1 },
   { key: 'change',  label: 'Δ 24h',      sort: m => change24(m) ?? -9 },
   { key: 'sessions', label: 'Sessions',  sort: m => h24(m)?.sessions ?? 0 },
   { key: 'price',   label: 'Price',      sort: m => m.best_price ? -parseFloat(m.best_price) : -99 },
@@ -137,8 +136,7 @@ function row(m, i) {
       <button class="copy" data-addr="${esc(m.address)}" type="button" aria-label="Copy address">⧉</button>${scoutBadge(m)}</span></td>
     <td>${regionCell(m)}</td>
     <td>${scoreCell(m)}</td>
-    <td>${rateCell(settled24(m), null, h?.sessions || 0)}</td>
-    <td>${rateCell(indep24(m), h?.independent_sessions || null)}</td>
+    <td>${rateCell(settled24(m), null, h?.sessions || 0)}${indep24(m) != null ? `<small class="n" style="display:block">${pct(indep24(m))} indep</small>` : ''}</td>
     <td>${changeCell(m)}</td>
     <td class="mono">${h?.sessions || '<span class="c-muted">0</span>'}</td>
     <td class="mono">${m.best_price ?? '<span class="c-muted">—</span>'}</td>

@@ -32,6 +32,7 @@ import httpx
 
 from netcfg import EXPLORER_API
 RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '30'))
+OPEN_RETENTION_DAYS = int(os.getenv('SESSION_OPEN_RETENTION_DAYS', '14'))
 PAGE = 100                 # the explorer caps limit at 100
 SETTLED = 'settled'
 TIMEDOUT = 'timedout'
@@ -204,17 +205,21 @@ async def sync_open(c, db, lock, max_pages: int = 20) -> dict:
     return {'still_pending': len(still), 'checked': len(stored), 'finalised': updated}
 
 
-def prune_old(db, lock, keep_days: int = RETENTION_DAYS) -> int:
-    """Drop final sessions older than keep_days so log.db stays bounded on small VPS disks."""
-    if keep_days <= 0:
-        return 0
-    cutoff = time.time() - keep_days * 86400
+def prune_old(db, lock, keep_days: int = RETENTION_DAYS, keep_open_days: int = OPEN_RETENTION_DAYS) -> int:
+    """Drop old final sessions and stale abandoned open/settling rows so log.db stays bounded."""
+    total = 0
+    now = time.time()
     with lock:
-        n = db.execute(
-            "delete from sessions where opened_at < ? and status in (?, ?)",
-            (cutoff, SETTLED, TIMEDOUT)).rowcount
+        if keep_days > 0:
+            total += db.execute(
+                "delete from sessions where opened_at < ? and status in (?, ?)",
+                (now - keep_days * 86400, SETTLED, TIMEDOUT)).rowcount or 0
+        if keep_open_days > 0:
+            total += db.execute(
+                "delete from sessions where opened_at < ? and status in ('open', 'settling')",
+                (now - keep_open_days * 86400,)).rowcount or 0
         db.commit()
-    return n or 0
+    return total
 
 
 async def backfill(c, db, lock, pages: int = 25) -> dict:

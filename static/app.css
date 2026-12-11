@@ -1028,7 +1028,7 @@ details.manual>summary:hover{color:var(--ink)}
 .toolbar .selects input:focus{outline:none;border-color:var(--teal);box-shadow:0 0 0 3px var(--teal-glow)}
 
 .board-table{max-height:calc(100vh - 230px);overflow:auto}
-.mtable{min-width:1060px}
+.mtable{min-width:920px}
 .mtable th{z-index:2;padding:9px 12px;white-space:nowrap}
 .th{border:0;background:none;padding:0;font:inherit;text-transform:inherit;letter-spacing:inherit;color:inherit;cursor:pointer}
 .cc{font:600 11.5px var(--mono);letter-spacing:.04em;color:var(--ink)}
@@ -1082,6 +1082,21 @@ details.manual>summary:hover{color:var(--ink)}
 .mv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .mv h3{margin:0 0 9px;font:600 14px var(--display)}
 .fine{margin:10px 0 0;font-size:12px;line-height:1.6;color:var(--muted);max-width:90ch}
+
+/* quick connect strip on miners page */
+.qc-bar{margin:0 0 18px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--sh-1)}
+.qc-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:13px}
+.qc-head strong{margin-left:6px;font-weight:600}
+.qc-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.qc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qc-item{padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--paper)}
+.qc-lbl{display:block;font:600 11px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:6px}
+.qc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.qc-code{font:12px var(--mono);padding:4px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--line);color:var(--ink);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+@media(max-width:860px){
+  .qc-grid{grid-template-columns:1fr}
+}
 
 @media(max-width:1080px){
   .kpis,.bench-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}

@@ -465,12 +465,12 @@ async def _responses(request, call_next):
 # A failure is kept for less time so recovery shows up quickly.
 _HEALTH_OK_TTL = 60
 _HEALTH_FAIL_TTL = 15
-_health_cache = {'key': None, 'ts': 0.0, 'accepted': False}
+_health_cache = {'key': None, 'ts': 0.0, 'accepted': False, 'info': None}
 _health_lock = asyncio.Lock()
 
 
-async def _key_accepted(key: str) -> tuple[bool, float]:
-    """(accepted, age of that verdict in seconds)."""
+async def _key_accepted(key: str) -> tuple[bool, float, dict | None]:
+    """(accepted, age of that verdict in seconds, parsed /keys/me info)."""
     def fresh():
         if _health_cache['key'] != key:
             return False
@@ -480,16 +480,31 @@ async def _key_accepted(key: str) -> tuple[bool, float]:
     if not fresh():
         async with _health_lock:
             if not fresh():          # another request may have probed while we waited
-                accepted = False
+                accepted, info = False, None
                 try:
                     async with httpx.AsyncClient(timeout=8) as probe:
                         pr = await probe.get(f'{llm.INFERENCE_URL}/keys/me',
                                              headers={'Authorization': f'Bearer {key}'})
                     accepted = pr.status_code == 200
+                    if accepted:
+                        try:
+                            j = pr.json()
+                            if isinstance(j, dict):
+                                pool_raw = j.get('pool_remaining_raw')
+                                pool_flop = round(int(pool_raw) / 1e18, 2) if pool_raw and str(pool_raw).isdigit() else None
+                                rem = j.get('remaining_quota')
+                                info = {
+                                    'credential': j.get('credential'),
+                                    'enabled': j.get('enabled'),
+                                    'remaining_quota_flop': round(float(rem), 4) if rem is not None else None,
+                                    'pool_remaining_flop': pool_flop,
+                                }
+                        except Exception:
+                            info = None
                 except Exception:
                     accepted = False
-                _health_cache.update(key=key, ts=time.time(), accepted=accepted)
-    return _health_cache['accepted'], time.time() - _health_cache['ts']
+                _health_cache.update(key=key, ts=time.time(), accepted=accepted, info=info)
+    return _health_cache['accepted'], time.time() - _health_cache['ts'], _health_cache.get('info')
 
 
 @app.get('/api/health')
@@ -501,11 +516,15 @@ async def health():
     shows red. `flop_key_checked_s_ago` says how old that verdict is.
     """
     key = llm.flop_key()
-    accepted, age = (await _key_accepted(key)) if key else (False, 0.0)
-    return {'status': 'ok' if accepted else 'degraded', 'version': app.version,
-            'flop_key': bool(key), 'flop_key_accepted': accepted,
-            'flop_key_checked_s_ago': round(age, 1),
-            'metering': pricing.METERING, 'sources': len(SOURCES)}
+    accepted, age, info = (await _key_accepted(key)) if key else (False, 0.0, None)
+    out = {'status': 'ok' if accepted else 'degraded', 'version': app.version,
+           'network': netcfg.NETWORK,
+           'flop_key': bool(key), 'flop_key_accepted': accepted,
+           'flop_key_checked_s_ago': round(age, 1),
+           'metering': pricing.METERING, 'sources': len(SOURCES)}
+    if info:
+        out['broker'] = info
+    return out
 
 
 @app.get('/api/catalog')
@@ -865,10 +884,15 @@ def stats(days: int = 7):
             'select coalesce(sum(scout_quote_flop),0), coalesce(sum(scout_flop),0), count(*) '
             'from answers where ts >= ?', (since,)).fetchone()
         ok_answers = db.execute('select count(*) from answers where ts >= ? and ok=1', (since,)).fetchone()[0]
+        v1_calls, v1_ok, v1_ptok, v1_ctok = db.execute(
+            "select count(*), coalesce(sum(ok),0), coalesce(sum(prompt_tokens),0), coalesce(sum(completion_tokens),0) "
+            "from answers where ts >= ? and sources = 'v1'", (since,)).fetchone()
     return {'window_days': days,
             'models': [{'engine': e, 'model': m, 'calls': c, 'ok': s or 0, 'success_rate': round((s or 0) / c, 2),
                         'avg_latency_s': round(l, 1) if l else None} for e, m, c, s, l in rows],
             'answers': answers,
+            'v1_broker': {'calls': v1_calls or 0, 'ok': v1_ok or 0,
+                          'prompt_tokens': v1_ptok or 0, 'completion_tokens': v1_ctok or 0},
             'answers_paid_by': {k or 'unknown': v for k, v in paid},
             'scout_charges': {'quoted_flop': round(quoted, 4), 'charged_flop': round(charged, 4),
                               'metering': pricing.METERING},
@@ -1887,6 +1911,63 @@ async def miner_profile_page(address: str):
     if bench.get('avg_tok_per_s'):
         desc_bits.append(f'Scout benchmark {tps_str}')
     description = ' · '.join(desc_bits)
+    # 7-day settlement sparkline SVG (server-rendered, zero extra client JS needed)
+    pts = []
+    try:
+        mh = sessions.miner_history(db, db_lock, address, window=7 * 86400, points=28)
+        pts = [p.get('settle_rate') for p in (mh.get('points') or []) if p.get('settle_rate') is not None]
+    except Exception:
+        pass
+    if len(pts) < 2:
+        pts = [v for v in (m.get('sparkline') or []) if v is not None]
+    spark_html = ''
+    if len(pts) >= 2:
+        w, h_svg = 560, 80
+        coords = ' '.join(
+            f'{i * (w / (len(pts) - 1)):.1f},{h_svg - 6 - max(0.0, min(1.0, float(v))) * (h_svg - 12):.1f}'
+            for i, v in enumerate(pts)
+        )
+        spark_html = (
+            '<section class="card" style="margin-top:16px;padding:16px 18px">'
+            '<div class="board-head"><h2 style="margin:0;font-size:1rem">7-day settlement trend</h2>'
+            f'<span class="mono c-muted">{len(pts)} points · 0%–100%</span></div>'
+            f'<svg viewBox="0 0 {w} {h_svg}" style="width:100%;height:84px;margin-top:8px;display:block" role="img" aria-label="Settlement rate trend">'
+            f'<line x1="0" y1="{h_svg - 6}" x2="{w}" y2="{h_svg - 6}" stroke="var(--line)" stroke-width="1"/>'
+            f'<polyline fill="none" stroke="var(--teal)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="{coords}"/>'
+            '</svg></section>'
+        )
+
+    # Recent Scout direct benchmarks for this miner
+    with db_lock:
+        try:
+            brows = db.execute(
+                'select ts, model, task, ok, correct, tok_per_s, inference_ms, toploc, miner_paid_flop, escrow_flop, channel '
+                'from direct_probes where miner = ? order by ts desc limit 10', (address,)).fetchall()
+        except sqlite3.OperationalError:
+            brows = []
+    bench_html = ''
+    if brows:
+        tr_rows = []
+        for b_ts, b_mod, b_task, b_ok, b_cor, b_tps, b_inf, b_tl, b_paid, b_esc, b_ch in brows:
+            dt_s = datetime.fromtimestamp(b_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M')
+            st_s = '<span class="c-ok">OK</span>' if b_ok else '<span class="c-err">FAIL</span>'
+            cor_s = '—' if b_cor is None else ('✓' if b_cor else '✗')
+            spd_s = f'{b_tps:.1f} tok/s' if b_tps else (f'{round(b_inf)} ms' if b_inf else '—')
+            paid_s = f'{b_paid:.3f}' if b_paid is not None else f'— (esc {b_esc:.2f})'
+            ch_s = f'<a class="mono" href="{_h(netcfg.EXPLORER)}/channels/{_h(b_ch)}" target="_blank" rel="noopener">{_h(b_ch[:10])}… ↗</a>' if b_ch else '—'
+            tr_rows.append(
+                f'<tr><td class="mono">{dt_s}</td><td class="mono">{_h((b_mod or "").replace("qwen/", ""))}</td>'
+                f'<td>{_h(b_task or "—")}</td><td>{st_s} ({cor_s})</td><td class="mono">{spd_s}</td>'
+                f'<td>{"TOPLOC" if b_tl else "—"}</td><td class="mono">{paid_s}</td><td>{ch_s}</td></tr>'
+            )
+        bench_html = (
+            '<section class="card" style="margin-top:16px;padding:16px 18px">'
+            '<h2 style="margin:0 0 10px;font-size:1rem">Recent Scout Benchmarks</h2>'
+            '<div class="table-wrap"><table class="ltable"><thead><tr>'
+            '<th>UTC</th><th>Model</th><th>Task</th><th>Status</th><th>Speed</th><th>Proof</th><th>Paid FLOP</th><th>Channel</th>'
+            f'</tr></thead><tbody>{"".join(tr_rows)}</tbody></table></div></section>'
+        )
+
     body = f'''<section class="mb-head">
   <div class="mb-title">
     <p class="eyebrow"><a href="/">← All FLOP miners</a> · {_h(rank_str)}</p>
@@ -1905,11 +1986,59 @@ async def miner_profile_page(address: str):
   <div class="kpi"><b>{_h(stake_str)}</b><span>total stake</span></div>
   <div class="kpi"><b>{_h(m.get('country') or '—')}</b><span>region</span></div>
 </section>
-<section class="card" style="margin-top:18px;padding:18px">
-  <h2 style="margin:0 0 8px;font-size:1rem">Live badge for README &amp; pool pages</h2>
-  <p style="margin:0 0 12px"><img src="{_h(badge_url)}" alt="Flop Scout miner badge" height="20"></p>
-  <pre class="mono" style="overflow:auto;padding:10px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,.08));font-size:.82rem">{_h(md_snippet)}</pre>
-</section>'''
+{spark_html}
+{bench_html}
+<div class="mv-grid" style="margin-top:16px">
+  <section class="card" style="padding:16px 18px">
+    <div class="board-head"><h2 style="margin:0;font-size:1rem">Live badge for README &amp; pool pages</h2>
+      <button class="btn small ghost" id="copyBadgeBtn" type="button">Copy Markdown</button>
+    </div>
+    <p style="margin:10px 0 12px"><img src="{_h(badge_url)}" alt="Flop Scout miner badge" height="20"></p>
+    <pre class="mono" id="badgeSnippet" style="overflow:auto;padding:10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font-size:.8rem;margin:0">{_h(md_snippet)}</pre>
+  </section>
+  <section class="card" style="padding:16px 18px">
+    <h2 style="margin:0 0 8px;font-size:1rem">Settle-rate degradation alert</h2>
+    <p class="c-muted" style="margin:0 0 10px;font-size:.86rem">Get notified when this miner's 24h settle rate drops below your threshold (free, hysteresis-guarded).</p>
+    <form id="alertForm" style="display:grid;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select id="alChan" style="padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--ink)">
+          <option value="telegram">Telegram</option>
+          <option value="site">Poll via API (site)</option>
+        </select>
+        <input id="alThr" type="number" min="5" max="99" value="70" style="width:76px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--ink)" title="Threshold %">
+        <input id="alHandle" type="text" placeholder="Telegram chat_id or @user" style="flex:1 1 140px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--ink)">
+        <button class="btn small primary" type="submit">Subscribe</button>
+      </div>
+      <div id="alMsg" class="mono c-muted" style="font-size:.8rem"></div>
+    </form>
+  </section>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {{
+  const btn = document.getElementById('copyBadgeBtn');
+  const sn = document.getElementById('badgeSnippet');
+  if (btn && sn) btn.addEventListener('click', () => {{
+    navigator.clipboard?.writeText(sn.textContent).then(() => window.toast ? toast('Badge copied') : (btn.textContent = 'Copied!'));
+  }});
+  const af = document.getElementById('alertForm');
+  if (af) af.addEventListener('submit', async (e) => {{
+    e.preventDefault();
+    const msg = document.getElementById('alMsg');
+    const channel = document.getElementById('alChan').value;
+    const thr = Math.max(0.05, Math.min(0.99, (parseFloat(document.getElementById('alThr').value) || 70) / 100));
+    const handle = (document.getElementById('alHandle').value || '').trim();
+    msg.textContent = 'Saving…';
+    try {{
+      const r = await fetch('/api/alerts', {{
+        method: 'POST', headers: {{'Content-Type': 'application/json'}},
+        body: JSON.stringify({{address: {json.dumps(address)}, threshold: thr, channel, handle}})
+      }});
+      const j = await r.json();
+      msg.textContent = r.ok ? ('Alert #' + j.id + ' active (' + Math.round(thr*100) + '% via ' + channel + ').') : (j.detail || 'Error creating alert');
+    }} catch (err) {{ msg.textContent = 'Network error'; }}
+  }});
+}});
+</script>'''
     html = layout.page(title=title, description=description, path=f'/miners/{address}',
                        body=body, scripts=[], active='/')
     return HTMLResponse(html)

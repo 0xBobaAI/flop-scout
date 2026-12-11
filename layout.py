@@ -28,6 +28,7 @@ except Exception:          # a page must still render if the registry breaks
 NAV = [
     ('/', 'Miners', 'Miners'),
     ('/answer', 'Answer', 'Answers'),
+    ('/docs/quick-start', 'API / MCP', 'API / MCP'),
     ('/analytics', 'Analytics', 'Analytics'),
     ('/docs', 'Docs', 'Docs'),
 ]
@@ -96,7 +97,7 @@ def topbar(active: str = '') -> str:
 <header class="topbar">
   <a class="brand" href="/" aria-label="Flop Scout home">
     {LOGO}
-    <span>flop</span><span class="lite">scout</span><span class="alpha">alpha</span>
+    <span>flop</span><span class="lite">scout</span><span class="alpha">{_NETLABEL.lower()}</span>
   </a>
   <nav class="nav" aria-label="Sections">{items}</nav>
   <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="Switch colour theme">

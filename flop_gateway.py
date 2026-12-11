@@ -14,7 +14,7 @@ import asyncio
 import os
 import time
 
-from netcfg import GATEWAY_URL as FLOP_URL, NETWORK
+from netcfg import GATEWAY_URL as FLOP_URL, BROKER_URL, NETWORK
 
 TTL = 60.0        # a snapshot this fresh is served without touching the network
 # Measured on this devnet: the same GET took 0.8s, 3.7s and >12s on successive
@@ -129,26 +129,29 @@ async def snapshot(client, force: bool = False, timeout: float = TIMEOUT, wait: 
         if not force and now - _state['err_ts'] < MIN_RETRY:
             return _state['data']
         last = None
+        urls = [f'{FLOP_URL}/models']
+        if BROKER_URL and BROKER_URL != FLOP_URL:
+            urls.append(f'{BROKER_URL}/models')
         for attempt in range(ATTEMPTS):
-            try:
-                r = await client.get(f'{FLOP_URL}/models', timeout=timeout)
-                r.raise_for_status()
-                payload = r.json()
-                if not isinstance(payload, dict):
-                    raise ValueError(f'unexpected /models payload: {type(payload).__name__}')
-                # Measured on the Testnet gateway: /models intermittently
-                # answers 200 with an empty list while 25+ miners are priced.
-                # An empty catalog never replaces a non-empty one; it is
-                # treated as a failed read until it persists for EMPTY_GRACE.
-                prev = _state['data'] or {}
-                if (not payload.get('data') and prev.get('data')
-                        and time.time() - _state['ts'] < EMPTY_GRACE):
-                    raise ValueError('empty /models payload')
-                _state.update(ts=time.time(), data=payload, err_ts=0.0)
-                _save_disk(payload)
-                return _state['data']
-            except Exception as e:
-                last = e
+            for url in urls:
+                try:
+                    r = await client.get(url, timeout=timeout)
+                    r.raise_for_status()
+                    payload = r.json()
+                    if not isinstance(payload, dict):
+                        raise ValueError(f'unexpected /models payload: {type(payload).__name__}')
+                    if not payload.get('data'):
+                        continue
+                    _state.update(ts=time.time(), data=payload, err_ts=0.0)
+                    _save_disk(payload)
+                    return _state['data']
+                except Exception as e:
+                    last = e
+            # If every endpoint returned an empty list, keep the previous good catalog
+            # rather than wiping the model picker during transient gateway blips.
+            if (_state['data'] or {}).get('data'):
+                last = ValueError('empty /models payload')
+                break
         _state['err_ts'] = time.time()
         # repr, not str: a ReadTimeout has an empty message and used to log as
         # "gateway /models failed:" with nothing after it.

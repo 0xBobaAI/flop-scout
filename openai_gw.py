@@ -214,7 +214,7 @@ async def chat(request: Request):
 
     if paid_by == 'scout' and provider == 'flop':
         # Map legacy devnet default model onto Scout's scoped model or Testnet default.
-        scoped = llm.flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else '')
+        scoped = llm.flop_key_model() or ('qwen/qwen3-14b' if netcfg.NETWORK == 'testnet' else '')
         if scoped and upstream_model == llm.DEFAULT_FLOP_MODEL:
             upstream_model = scoped
 

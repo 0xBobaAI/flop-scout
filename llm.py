@@ -66,7 +66,7 @@ def flop_key_model() -> str:
 
 
 def default_flop_model() -> str:
-    return flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else DEFAULT_FLOP_MODEL)
+    return flop_key_model() or ('qwen/qwen3-14b' if netcfg.NETWORK == 'testnet' else DEFAULT_FLOP_MODEL)
 
 
 # The devnet key is scoped to this model. If the live catalogue is unreachable
@@ -74,8 +74,26 @@ def default_flop_model() -> str:
 # otherwise it fills with OpenRouter models that need a key nobody has entered.
 DEFAULT_FLOP_MODEL = 'qwen/qwen2.5-0.5b-instruct'
 
+# Known live FLOP Testnet models used when the upstream /models catalog
+# intermittently returns an empty list, so /v1/models and the UI picker stay usable.
+TESTNET_FALLBACK_MODELS = [
+    ('qwen/qwen3-14b', 'Qwen3 14B'),
+    ('qwen/qwen3-8b', 'Qwen3 8B'),
+    ('qwen/qwen3-4b', 'Qwen3 4B'),
+    ('qwen/qwen3-1.7b', 'Qwen3 1.7B'),
+    ('qwen/qwen3-32b-fp8', 'Qwen3 32B FP8'),
+    ('qwen/qwen2.5-14b-instruct', 'Qwen2.5 14B Instruct'),
+    ('qwen/qwen2.5-7b-instruct', 'Qwen2.5 7B Instruct'),
+    ('qwen/qwen2.5-coder-7b-instruct', 'Qwen2.5 Coder 7B Instruct'),
+]
+
 
 def fallback_models():
+    if netcfg.NETWORK == 'testnet':
+        return [{'id': f'flop:{m}', 'provider': 'flop', 'model': m,
+                 'label': f'{label} ({netcfg.LABEL})', 'price': 'Testnet sponsored',
+                 'capacity_tpm': None, 'miners': None, 'blocked': f'flop:{m}' in BLOCKED}
+                for m, label in TESTNET_FALLBACK_MODELS]
     m = default_flop_model()
     return [{'id': f'flop:{m}', 'provider': 'flop', 'model': m,
              'label': f'{m.split("/")[-1]} ({netcfg.LABEL})', 'price': 'live price unavailable',
@@ -105,12 +123,22 @@ async def flop_models(c):
         # Shared cache: this runs inside /api/catalog, which renders on every
         # page load, so it must agree with the miner table and the router.
         payload = await flop_gateway.snapshot(c, wait=False)
-        if payload is None:
+        data = (payload or {}).get('data') or []
+        if not data and INFERENCE_URL != FLOP_URL:
+            key = flop_key()
+            hdrs = {'Authorization': f'Bearer {key}'} if key else {}
+            try:
+                br = await c.get(f'{INFERENCE_URL}/models', headers=hdrs, timeout=10)
+                if br.status_code == 200:
+                    data = (br.json() or {}).get('data') or []
+            except Exception:
+                pass
+        if not data:
             raise RuntimeError('no gateway snapshot')
-        for m in payload.get('data', []):
+        for m in data:
             xf = m.get('x-flop', {})
             out.append({'id': f"flop:{m['id']}", 'provider': 'flop', 'model': m['id'], 'label': m.get('name') or m['id'],
-                        'price': f"{m['pricing']['prompt']} FLOP/token", 'capacity_tpm': xf.get('capacity_tpm'),
+                        'price': f"{(m.get('pricing') or {}).get('prompt', 0)} FLOP/token", 'capacity_tpm': xf.get('capacity_tpm'),
                         'miners': len(xf.get('price_sources', [])),
                         'blocked': f"flop:{m['id']}" in BLOCKED})
     except Exception as e:
@@ -167,7 +195,7 @@ async def complete(c, model_id, messages, max_tokens, keys, tries=4, budget=200)
         url, key = INFERENCE_URL, own or flop_key()
         # Legacy default qwen2.5-0.5b is devnet-only; map it onto a live model
         # on Testnet or onto Scout's scoped devnet model.
-        scoped = '' if own else (flop_key_model() or ('qwen/qwen3-8b' if netcfg.NETWORK == 'testnet' else ''))
+        scoped = '' if own else (flop_key_model() or ('qwen/qwen3-14b' if netcfg.NETWORK == 'testnet' else ''))
         if scoped and model == DEFAULT_FLOP_MODEL:
             model = scoped
     elif provider == 'openrouter':
