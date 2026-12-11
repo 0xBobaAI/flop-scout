@@ -35,6 +35,8 @@ from substrateinterface import Keypair
 WALLET = os.getenv('FLOP_TESTNET_WALLET', '/etc/flop-scout-testnet-wallet.json')
 FAUCET = os.getenv('FLOP_TESTNET_FAUCET_URL', 'https://faucet.flop.network').rstrip('/')
 GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'
+EXPLORER_API = os.getenv('FLOP_TESTNET_EXPLORER_API', 'https://testnet.flopscan.io/api').rstrip('/')
+CLAIM_BELOW_FLOP = float(os.getenv('FAUCET_CLAIM_BELOW_FLOP', '1.5'))
 STATE = Path(os.getenv('DATA_DIR') or Path(__file__).parent / 'data') / 'testnet_claim.json'
 UA = {'User-Agent': 'flop-scout/0.8 (+https://flopscout.com)'}
 RECEIPT_RE = re.compile(r'^0x[0-9a-f]{32}$')
@@ -216,6 +218,21 @@ def main() -> int:
         if status != 'open' and not st.get('nonce'):
             print(f'faucet status {status}; skip')
             return 0
+
+        # With ipGrantsPerDay=3, only claim a fresh refill once the previous
+        # grant has been spent down below CLAIM_BELOW_FLOP so every IP grant
+        # captures the full 2x compounding multiplier instead of a partial refill.
+        if CLAIM_BELOW_FLOP > 0 and not st.get('nonce'):
+            try:
+                acc = c.get(f'{EXPLORER_API}/accounts/{kp.ss58_address}', timeout=12).json()
+                bal_raw = acc.get('balance')
+                if bal_raw is not None and str(bal_raw).isdigit():
+                    bal_flop = int(bal_raw) / 1e18
+                    if bal_flop > CLAIM_BELOW_FLOP:
+                        print(f'balance {bal_flop:.3f} FLOP > {CLAIM_BELOW_FLOP:g} — waiting for direct_probe to finish spending before next 2x refill')
+                        return 0
+            except Exception:
+                pass
 
         # Up to 3 polite attempts when the claim queue is momentarily full (503 faucet_busy).
         for attempt in range(3):
