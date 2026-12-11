@@ -153,6 +153,9 @@ with db_lock:
         created_at real, address text, threshold real, channel text, handle text,
         last_rate real, fired_at real, active int default 1)''')
     db.execute('create index if not exists miner_alerts_address on miner_alerts(address)')
+    db.execute('''create table if not exists miner_alert_state(
+        alert_id integer, miner text, last_rate real, fired_at real,
+        primary key (alert_id, miner))''')
     db.commit()
 
 sessions.init(db, db_lock)
@@ -523,6 +526,16 @@ async def catalog():
                        'chain_miners': snap.get('chain_miners')}}
 
 
+def _plan_request(sources: list[str], q: str | None, model: str, compare_model: str | None) -> tuple[list[str], bool]:
+    """Single normalised source + compare plan shared by /api/quote and /api/answer."""
+    if 'auto' in sources:
+        srcs = auto_sources(q) if (q or '').strip() else ['keenable']
+    else:
+        srcs = [s for s in sources if s in SOURCES][:6] or ['keenable']
+    compare = bool(compare_model and compare_model != model)
+    return srcs, compare
+
+
 @app.post('/api/quote')
 async def quote_preview(req: QuoteReq, request: Request, response: Response):
     """Price a request before spending anything — no search, no inference, no ledger row.
@@ -535,15 +548,7 @@ async def quote_preview(req: QuoteReq, request: Request, response: Response):
     two numbers Scout has always kept apart are shown here side by side before
     anything happens at all.
     """
-    # auto quotes as the keenable floor: auto only adds free sources, so the total is exact either way
-    # (the page source is free too, and auto adds it when the question carries a URL)
-    explicit = [s for s in req.sources if s in SOURCES][:6]
-    if 'auto' in req.sources and not explicit:
-        # Show the sources auto would actually pick, so the quote names them.
-        srcs = auto_sources(req.q) if (req.q or '').strip() else ['keenable']
-    else:
-        srcs = explicit or ['keenable']
-    compare = bool(req.compare_model)
+    srcs, compare = _plan_request(req.sources, req.q, req.model, req.compare_model)
     q = pricing.quote(srcs, compare=compare, cache_hit=req.cache_hit)
     own = bool((req.keys.get('flop') or '').strip() or (req.keys.get('openrouter') or '').strip())
     member = members.lookup(db, db_lock, request.headers.get('x-scout-key') or req.keys.get('scout'))
@@ -584,7 +589,7 @@ async def answer(req: AnswerReq, request: Request, response: Response):
     cid = client_id(request)
     own = bool(keys.get('flop') or keys.get('openrouter'))
     member = members.lookup(db, db_lock, request.headers.get('x-scout-key') or keys.pop('scout', None))
-    srcs = auto_sources(req.q) if 'auto' in req.sources else ([s for s in req.sources if s in SOURCES][:6] or ['keenable'])
+    srcs, compare = _plan_request(req.sources, req.q, req.model, req.compare_model)
 
     # The cache key has to cover everything that changes the work: two questions
     # with different sources or limits are not the same request.
@@ -597,16 +602,16 @@ async def answer(req: AnswerReq, request: Request, response: Response):
             {**a, 'scout_charge_flop': None, 'scout_quote_flop': 0.0, 'cached': True}
             for a in hit.get('answers', [])]}
     quota = answer_quota(request, cid, own, member)
-    # The guard covers Scout's wallet only: a caller paying with their own key
+    # The guard covers Scout's wallet only: a caller paying with their own FLOP key
     # is never stopped by it.
-    scout_pays = not own and any(m.startswith('flop:') for m in [req.model] + ([req.compare_model] if req.compare_model else []))
+    models_plan = [req.model] + ([req.compare_model] if compare else [])
+    scout_pays = (not keys.get('flop')) and any(m.startswith('flop:') for m in models_plan)
     if scout_pays and wallet_exhausted():
         refund_quota(cid, quota)
         raise HTTPException(503, f'Scout has paid its daily budget of {members.WALLET_DAILY_FLOP:g} FLOP for inference. '
                                  'Search and page reading still work; answers resume as the 24-hour window rolls.',
                             headers={'Retry-After': '3600'})
 
-    compare = bool(req.compare_model and req.compare_model != req.model)
     quote = pricing.quote(srcs, compare=compare)
     t0 = time.time()
     results = await asyncio.gather(*[run_source(s, req.q, req.n, keys) for s in srcs])
@@ -637,16 +642,13 @@ async def answer(req: AnswerReq, request: Request, response: Response):
             asyncio.gather(*[llm.complete(client, m, msgs, req.max_tokens, keys) for m in models]),
             asyncio.gather(*[_price(m) for m in models]),
         )
-        for res, est in zip(answers, ests):
+        for idx, (res, est) in enumerate(zip(answers, ests)):
             res['inference_estimate'] = flop_estimate.summarise(est)
             res['paid_by'] = 'user' if (res.get('engine') == 'flop' and keys.get('flop')) or res.get('engine') == 'openrouter' else 'scout'
-            # Scout's own charge for the service, separate from the miner's
-            # inference cost. `quoted` is always the computed price; `charge` is
-            # what would actually be debited, which is None while metering is
-            # nominal. Logging only the second one left the ledger permanently
-            # at zero and made /api/stats contradict the UI.
-            res['scout_quote_flop'] = quote['total_flop']
-            res['scout_charge_flop'] = quote['charged_flop']
+            # Scout's own charge is per request, not per compared model. Record it
+            # on the primary row only so /api/stats and /api/analytics never double-count.
+            res['scout_quote_flop'] = quote['total_flop'] if idx == 0 else 0.0
+            res['scout_charge_flop'] = quote['charged_flop'] if idx == 0 else None
             res['metering'] = quote['metering']
             # llm.complete() already feeds the router on success; recording here
             # as well silently doubled every local call counter.
@@ -846,16 +848,25 @@ def reliability_history(window: int = 86400, limit: int = 50):
 
 
 @app.get('/api/stats')
-def stats():
+def stats(days: int = 7):
+    """Per-model success and Scout fee totals over a rolling window (days=0 for all time)."""
+    days = 0 if days <= 0 else min(days, 90)
+    since = (time.time() - days * 86400) if days else 0.0
     with db_lock:
         rows = db.execute('''select engine, model, count(*), sum(ok), avg(case when ok=1 then latency end)
-                             from answers group by engine, model''').fetchall()
-        miners = db.execute("select miner, count(*) from answers where engine='flop' and ok=1 group by miner").fetchall()
-        paid = db.execute("select paid_by, count(*) from answers where ok=1 group by paid_by").fetchall()
+                             from answers where ts >= ? group by engine, model''', (since,)).fetchall()
+        miners = db.execute(
+            "select miner, count(*) from answers where ts >= ? and engine='flop' and ok=1 group by miner",
+            (since,)).fetchall()
+        paid = db.execute(
+            "select paid_by, count(*) from answers where ts >= ? and ok=1 group by paid_by",
+            (since,)).fetchall()
         quoted, charged, answers = db.execute(
-            'select coalesce(sum(scout_quote_flop),0), coalesce(sum(scout_flop),0), count(*) from answers').fetchone()
-        ok_answers = db.execute('select count(*) from answers where ok=1').fetchone()[0]
-    return {'models': [{'engine': e, 'model': m, 'calls': c, 'ok': s or 0, 'success_rate': round((s or 0) / c, 2),
+            'select coalesce(sum(scout_quote_flop),0), coalesce(sum(scout_flop),0), count(*) '
+            'from answers where ts >= ?', (since,)).fetchone()
+        ok_answers = db.execute('select count(*) from answers where ts >= ? and ok=1', (since,)).fetchone()[0]
+    return {'window_days': days,
+            'models': [{'engine': e, 'model': m, 'calls': c, 'ok': s or 0, 'success_rate': round((s or 0) / c, 2),
                         'avg_latency_s': round(l, 1) if l else None} for e, m, c, s, l in rows],
             'answers': answers,
             'answers_paid_by': {k or 'unknown': v for k, v in paid},
@@ -998,43 +1009,91 @@ async def _fire_alerts() -> None:
             'from miner_alerts where active = 1').fetchall()
 
     for alert_id, addr, threshold, channel, handle, last_rate, fired_at in active:
-        # Gather the miners this alert covers
-        targets = {addr: rmap[addr]} if addr != '*' else rmap
+        # Gather the miners this alert covers; a missing miner is normal (not enough sessions yet)
+        if addr == '*':
+            targets = rmap
+        elif addr in rmap:
+            targets = {addr: rmap[addr]}
+        else:
+            continue
         for miner_addr, stats in targets.items():
             rate = stats.get('settle_rate')
             if rate is None:
                 continue
+            with db_lock:
+                st_row = db.execute(
+                    'select fired_at from miner_alert_state where alert_id=? and miner=?',
+                    (alert_id, miner_addr)).fetchone()
+            m_fired = st_row[0] if st_row else (fired_at if addr != '*' else None)
             crossed = rate < threshold
-            # Hysteresis: if already fired, require recovery above threshold + gap
-            if fired_at and not crossed:
-                recovered = rate >= threshold + _ALERT_HYSTERESIS
-                if not recovered:
-                    continue   # still below recovery line, do not re-arm
+            if m_fired:
+                if crossed:
+                    # Already fired for this incident; update observed rate without re-firing
+                    with db_lock:
+                        db.execute(
+                            'insert into miner_alert_state(alert_id,miner,last_rate,fired_at) values (?,?,?,?) '
+                            'on conflict(alert_id,miner) do update set last_rate=excluded.last_rate',
+                            (alert_id, miner_addr, rate, m_fired))
+                        if addr != '*':
+                            db.execute('update miner_alerts set last_rate=? where id=?', (rate, alert_id))
+                        db.commit()
+                    continue
+                if rate >= threshold + _ALERT_HYSTERESIS:
+                    # Recovered past hysteresis: re-arm
+                    with db_lock:
+                        db.execute(
+                            'insert into miner_alert_state(alert_id,miner,last_rate,fired_at) values (?,?,?,null) '
+                            'on conflict(alert_id,miner) do update set last_rate=excluded.last_rate, fired_at=null',
+                            (alert_id, miner_addr, rate))
+                        if addr != '*':
+                            db.execute('update miner_alerts set last_rate=?, fired_at=null where id=?', (rate, alert_id))
+                        db.commit()
+                else:
+                    with db_lock:
+                        db.execute(
+                            'insert into miner_alert_state(alert_id,miner,last_rate,fired_at) values (?,?,?,?) '
+                            'on conflict(alert_id,miner) do update set last_rate=excluded.last_rate',
+                            (alert_id, miner_addr, rate, m_fired))
+                        db.commit()
+                continue
             if not crossed:
-                # Update last_rate but do not fire
                 with db_lock:
-                    db.execute('update miner_alerts set last_rate=? where id=?',
-                               (rate, alert_id))
+                    db.execute(
+                        'insert into miner_alert_state(alert_id,miner,last_rate,fired_at) values (?,?,?,null) '
+                        'on conflict(alert_id,miner) do update set last_rate=excluded.last_rate',
+                        (alert_id, miner_addr, rate))
+                    if addr != '*':
+                        db.execute('update miner_alerts set last_rate=? where id=?', (rate, alert_id))
                     db.commit()
                 continue
-            # --- FIRE ---
+            # --- FIRE (fresh threshold crossing) ---
             msg = (f'⚠️ FLOP miner alert\n'
                    f'Miner: {miner_addr[:12]}…\n'
                    f'Settle rate: {rate:.1%} (threshold {threshold:.0%})\n'
-                   f'Via flopscout.com')
+                   f'Details: {SITE}/miners/{miner_addr}')
+            delivered = True
             if channel == 'telegram' and _TG_TOKEN and handle:
                 try:
                     import httpx as _httpx
                     async with _httpx.AsyncClient(timeout=15) as _c:
-                        await _c.post(
+                        tg_r = await _c.post(
                             f'https://api.telegram.org/bot{_TG_TOKEN}/sendMessage',
-                            json={'chat_id': handle, 'text': msg, 'parse_mode': 'Markdown'})
+                            json={'chat_id': handle, 'text': msg})
+                    if tg_r.status_code != 200:
+                        delivered = False
+                        print('alert telegram http error:', tg_r.status_code, tg_r.text[:160])
                 except Exception as e:
+                    delivered = False
                     print('alert telegram failed:', repr(e))
-            with db_lock:
-                db.execute('update miner_alerts set last_rate=?, fired_at=? where id=?',
-                           (rate, now, alert_id))
-                db.commit()
+            if delivered or channel == 'site':
+                with db_lock:
+                    db.execute(
+                        'insert into miner_alert_state(alert_id,miner,last_rate,fired_at) values (?,?,?,?) '
+                        'on conflict(alert_id,miner) do update set last_rate=excluded.last_rate, fired_at=excluded.fired_at',
+                        (alert_id, miner_addr, rate, now))
+                    db.execute('update miner_alerts set last_rate=?, fired_at=? where id=?',
+                               (rate, now, alert_id))
+                    db.commit()
 
 
 _ALERT_LAST_RUN = 0.0
@@ -1292,10 +1351,11 @@ async def miner_explorer():
     # separates independent demand from the one wallet that dominates devnet.
     # The old snapshot table is the fallback until the first sync has run.
     hist, series, net_series = sessions.board(db, db_lock, 86400)
-    if not hist:
+    used_sessions = bool(hist)
+    if not used_sessions:
         hist = _reliability_map(86400)
         series, net_series = _reliability_series(86400)
-    session_net = sessions.network(db, db_lock, 86400, buckets=1) if hist else None
+    session_net = sessions.network(db, db_lock, 86400, buckets=1) if used_sessions else None
 
     # 4) merge
     out = []
@@ -1397,7 +1457,7 @@ async def miner_explorer():
                 'independent_sessions': session_net['independent_sessions'],
                 'independent_settle_rate': session_net['independent_settle_rate'],
                 'dominant_agents': session_net['dominant_agents']}),
-            'history_source': 'explorer sessions' if session_net else 'snapshots',
+            'history_source': 'explorer sessions' if used_sessions else 'snapshots',
         },
         'stale': age_s > _MINERS_TTL,
         'age_s': age_s,
@@ -1742,10 +1802,123 @@ def delete_alert(alert_id: int):
     return {'deleted': alert_id}
 
 
+@app.get('/api/miners/{address}/badge.svg')
+async def miner_badge_svg(address: str):
+    """Embeddable shields-style SVG badge for a FLOP miner (README, pool page, X)."""
+    from html import escape as _h
+    payload = await miner_explorer()
+    m = next((x for x in payload['miners'] if x['address'] == address), None)
+    label = 'Flop Scout'
+    if not m:
+        val = 'miner not found'
+        color = '#6e7681'
+    else:
+        h24 = m.get('history_24h') or {}
+        rate = h24.get('independent_settle_rate')
+        if rate is None:
+            rate = h24.get('settle_rate')
+        bench = m.get('scout_bench') or {}
+        parts = []
+        if rate is not None:
+            parts.append(f'{round(rate * 100)}% settle')
+        elif m.get('router_score') is not None:
+            parts.append(f'score {round(m["router_score"] * 100)}')
+        if bench.get('avg_tok_per_s'):
+            parts.append(f'{bench["avg_tok_per_s"]} tok/s')
+        if bench.get('toploc_count'):
+            parts.append('TOPLOC')
+        if not parts:
+            parts.append('active' if m.get('active') else ('priced' if m.get('priced') else 'registered'))
+        val = ' · '.join(parts)
+        if rate is not None:
+            color = '#0b918c' if rate >= 0.8 else ('#c98a1a' if rate >= 0.5 else '#cf3a47')
+        elif m.get('active'):
+            color = '#0b918c'
+        else:
+            color = '#6e7681'
+    lw = max(72, len(label) * 7 + 14)
+    rw = max(78, len(val) * 6 + 18)
+    tw = lw + rw
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{tw}" height="20" role="img" aria-label="{_h(label)}: {_h(val)}">'
+        '<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#fff" stop-opacity=".12"/>'
+        '<stop offset="1" stop-opacity=".12"/></linearGradient>'
+        f'<clipPath id="r"><rect width="{tw}" height="20" rx="3" fill="#fff"/></clipPath>'
+        '<g clip-path="url(#r)">'
+        f'<rect width="{lw}" height="20" fill="#1f2937"/>'
+        f'<rect x="{lw}" width="{rw}" height="20" fill="{color}"/>'
+        f'<rect width="{tw}" height="20" fill="url(#s)"/>'
+        '</g>'
+        '<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">'
+        f'<text x="{lw / 2:.1f}" y="14">{_h(label)}</text>'
+        f'<text x="{lw + rw / 2:.1f}" y="14">{_h(val)}</text>'
+        '</g></svg>'
+    )
+    return Response(svg, media_type='image/svg+xml', headers={'Cache-Control': 'public, max-age=300'})
+
+
+@app.get('/miners/{address}')
+async def miner_profile_page(address: str):
+    """Shareable miner profile page with live OG metadata and embeddable SVG badge."""
+    from html import escape as _h
+    payload = await miner_explorer()
+    m = next((x for x in payload['miners'] if x['address'] == address), None)
+    if not m:
+        raise HTTPException(404, 'Miner not found in current registry snapshot')
+    h24 = m.get('history_24h') or {}
+    bench = m.get('scout_bench') or {}
+    short_addr = f'{address[:8]}…{address[-6:]}' if len(address) > 16 else address
+    score_str = f'{round(m["router_score"] * 100)}/100' if m.get('router_score') is not None else '—'
+    settle_str = f'{round(h24["settle_rate"] * 100)}%' if h24.get('settle_rate') is not None else '—'
+    indep_str = f'{round(h24["independent_settle_rate"] * 100)}%' if h24.get('independent_settle_rate') is not None else '—'
+    sess_str = str(h24.get('sessions') or 0)
+    gpus = m.get('gpus') or []
+    gpu_str = ', '.join(f'{g.get("name", "GPU")}' + (f' ×{g["count"]}' if (g.get('count') or 1) > 1 else '') for g in gpus) or '—'
+    stake_str = f'{m["stake_flop"]:,.1f} FLOP' if m.get('stake_flop') else '—'
+    models_str = ', '.join(m.get('models') or []) or '—'
+    tps_str = f'{bench["avg_tok_per_s"]} tok/s' if bench.get('avg_tok_per_s') else '—'
+    acc_str = f'{round(bench["accuracy"] * 100)}% ({bench["correct"]}/{bench["graded"]})' if bench.get('accuracy') is not None else '—'
+    badge_url = f'{SITE}/api/miners/{address}/badge.svg'
+    profile_url = f'{SITE}/miners/{address}'
+    md_snippet = f'[![Flop Scout]({badge_url})]({profile_url})'
+    rank_str = f'Rank #{m["router_rank"]}' if m.get('router_rank') else ('Active' if m.get('active') else 'Registered')
+    title = f'FLOP Miner {short_addr} — {settle_str} settle · {rank_str} | Flop Scout'
+    desc_bits = [f'24h settle {settle_str} (independent {indep_str}, {sess_str} sessions)', f'Score {score_str}', f'GPU {gpu_str}']
+    if bench.get('avg_tok_per_s'):
+        desc_bits.append(f'Scout benchmark {tps_str}')
+    description = ' · '.join(desc_bits)
+    body = f'''<section class="mb-head">
+  <div class="mb-title">
+    <p class="eyebrow"><a href="/">← All FLOP miners</a> · {_h(rank_str)}</p>
+    <h1 class="mono" style="word-break:break-all;font-size:1.35rem">{_h(address)}</h1>
+    <p>GPU: <b>{_h(gpu_str)}</b> · Models: <span class="mono">{_h(models_str)}</span></p>
+  </div>
+  <div class="mb-net">
+    <a class="btn small ghost" href="{_h(netcfg.EXPLORER)}/account/{_h(address)}" target="_blank" rel="noopener">FLOPScan ↗</a>
+  </div>
+</section>
+<section class="kpis" aria-label="Miner metrics">
+  <div class="kpi"><b>{_h(score_str)}</b><span>router score</span></div>
+  <div class="kpi"><b>{_h(settle_str)}</b><span>settled 24h</span><small>{_h(indep_str)} independent</small></div>
+  <div class="kpi"><b>{_h(sess_str)}</b><span>sessions 24h</span></div>
+  <div class="kpi"><b>{_h(tps_str)}</b><span>Scout GPU speed</span><small>accuracy {_h(acc_str)}</small></div>
+  <div class="kpi"><b>{_h(stake_str)}</b><span>total stake</span></div>
+  <div class="kpi"><b>{_h(m.get('country') or '—')}</b><span>region</span></div>
+</section>
+<section class="card" style="margin-top:18px;padding:18px">
+  <h2 style="margin:0 0 8px;font-size:1rem">Live badge for README &amp; pool pages</h2>
+  <p style="margin:0 0 12px"><img src="{_h(badge_url)}" alt="Flop Scout miner badge" height="20"></p>
+  <pre class="mono" style="overflow:auto;padding:10px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,.08));font-size:.82rem">{_h(md_snippet)}</pre>
+</section>'''
+    html = layout.page(title=title, description=description, path=f'/miners/{address}',
+                       body=body, scripts=[], active='/')
+    return HTMLResponse(html)
+
+
 PAGES = {
     '/answer': dict(file='answer.html', active='/answer', title='Flop Scout — cited answers, priced before you ask',
                     description=f'{len(SOURCES)} sources, cited answers and live on-chain FLOP data, priced per call. '
-                                'Answers through FLOP miners resume when the testnet opens.',
+                                f'Live on FLOP {netcfg.LABEL}.',
                     scripts=['answer.js']),
     '/': dict(file='miners.html', active='/', title='Flop Scout — every FLOP miner ranked by settlement performance',
               description='All registered FLOP miners with GPU, stake, capacity and settlement, rebuilt session by '

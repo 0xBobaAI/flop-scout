@@ -25,11 +25,13 @@ returned, and `GET /api/sessions/coverage` says how far back the copy reaches.
 """
 
 import asyncio
+import os
 import time
 
 import httpx
 
 from netcfg import EXPLORER_API
+RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '30'))
 PAGE = 100                 # the explorer caps limit at 100
 SETTLED = 'settled'
 TIMEDOUT = 'timedout'
@@ -174,10 +176,21 @@ async def sync_open(c, db, lock, max_pages: int = 20) -> dict:
             if not j.get('pagination', {}).get('hasMore'):
                 break
             await asyncio.sleep(0.2)
+    cursor = float(_state(db, lock, 'open_cursor', 0) or 0)
     with lock:
-        stored = [r[0] for r in db.execute(
-            "select channel_id from sessions where status in ('open', 'settling') "
-            "order by opened_at limit 400").fetchall()]
+        rows = db.execute(
+            "select channel_id, opened_at from sessions where status in ('open', 'settling') "
+            "and opened_at > ? order by opened_at asc limit 400", (cursor,)).fetchall()
+        if not rows and cursor > 0:
+            rows = db.execute(
+                "select channel_id, opened_at from sessions where status in ('open', 'settling') "
+                "order by opened_at asc limit 400").fetchall()
+            cursor = 0.0
+    if len(rows) == 400:
+        _set_state(db, lock, 'open_cursor', rows[-1][1])
+    else:
+        _set_state(db, lock, 'open_cursor', 0)
+    stored = [r[0] for r in rows]
     moved = [cid for cid in stored if cid not in still]
     updated = 0
     for cid in moved[:200]:
@@ -188,7 +201,20 @@ async def sync_open(c, db, lock, max_pages: int = 20) -> dict:
         except httpx.HTTPError:
             pass
         await asyncio.sleep(0.1)
-    return {'still_pending': len(still), 'finalised': updated}
+    return {'still_pending': len(still), 'checked': len(stored), 'finalised': updated}
+
+
+def prune_old(db, lock, keep_days: int = RETENTION_DAYS) -> int:
+    """Drop final sessions older than keep_days so log.db stays bounded on small VPS disks."""
+    if keep_days <= 0:
+        return 0
+    cutoff = time.time() - keep_days * 86400
+    with lock:
+        n = db.execute(
+            "delete from sessions where opened_at < ? and status in (?, ?)",
+            (cutoff, SETTLED, TIMEDOUT)).rowcount
+        db.commit()
+    return n or 0
 
 
 async def backfill(c, db, lock, pages: int = 25) -> dict:
@@ -475,6 +501,15 @@ class Syncer:
             res[name]['seconds'] = round(time.time() - t0, 1)
             self.last = {**res, 'running': name != 'backfill'}
         _set_state(self.db, self.lock, 'last_sync_at', time.time())
+        last_prune = float(_state(self.db, self.lock, 'last_prune_at', 0) or 0)
+        if time.time() - last_prune >= 6 * 3600:
+            try:
+                pruned = prune_old(self.db, self.lock)
+                _set_state(self.db, self.lock, 'last_prune_at', time.time())
+                if pruned:
+                    res['pruned'] = pruned
+            except Exception as e:
+                res['prune_error'] = f'{type(e).__name__}: {str(e)[:80]}'
         self.last = {**res, 'running': False, 'finished_at': round(time.time())}
         return res
 

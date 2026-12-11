@@ -63,25 +63,61 @@ MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
 FAIL_COOLDOWN_S = 3 * 3600  # retry a failed miner after 3h
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))
 
-# Diverse, verifiable short benchmark prompts: (category, prompt, expected_substring).
-BENCHMARKS: list[tuple[str, str, str]] = [
-    ('math', '/no_think\nReply with ONLY the integer 17 * 23 (no words, no steps):', '391'),
-    ('math', '/no_think\nReply with ONLY the integer 29 * 14 (no words, no steps):', '406'),
-    ('math', '/no_think\nReply with ONLY the integer 1024 / 16 (no words, no steps):', '64'),
-    ('logic', '/no_think\nReply with ONLY the 8th Fibonacci number (F1=1, F2=1, F3=2...):', '21'),
-    ('cs', '/no_think\nWhat is the hexadecimal representation of decimal 255? Reply with ONLY the hex digits:', 'ff'),
-    ('code', '/no_think\nIn Python, what does len("flopscout") return? Reply with ONLY the integer:', '9'),
-    ('fact', '/no_think\nWhat is the chemical symbol for Tungsten? Reply with ONLY the symbol:', 'w'),
-    ('fact', '/no_think\nWhat is the capital city of Portugal? Reply with ONLY the city name:', 'lisbon'),
-    ('cs', '/no_think\nWhat HTTP status code means "Too Many Requests"? Reply with ONLY the 3-digit number:', '429'),
-    ('cs', '/no_think\nHow many bits are in 32 bytes? Reply with ONLY the integer:', '256'),
-    ('json', '/no_think\nReturn valid minified JSON with one key "ok" set to true and nothing else:', '"ok":true'),
-    ('math', '/no_think\nWhat is 2 to the power of 10? Reply with ONLY the integer:', '1024'),
-    ('logic', '/no_think\nWhat is the prime number immediately after 31? Reply with ONLY the integer:', '37'),
-    ('cs', '/no_think\nIn Unix permissions, what octal number equals rw-r--r--? Reply with ONLY 3 digits:', '644'),
-    ('fact', '/no_think\nWhich planet in the Solar System has the largest radius? Reply with ONLY its name:', 'jupiter'),
-    ('cs', '/no_think\nWhat is the default HTTPS TCP port number? Reply with ONLY the integer:', '443'),
+# Diverse, strictly verifiable short benchmark prompts:
+#   (task_id, category, prompt, validator_kind, expected)
+VALIDATOR_VERSION = 2
+BENCHMARKS: list[tuple[str, str, str, str, str]] = [
+    ('math_17x23', 'math', '/no_think\nReply with ONLY the integer 17 * 23 (no words, no steps):', 'int', '391'),
+    ('math_29x14', 'math', '/no_think\nReply with ONLY the integer 29 * 14 (no words, no steps):', 'int', '406'),
+    ('math_1024d16', 'math', '/no_think\nReply with ONLY the integer 1024 / 16 (no words, no steps):', 'int', '64'),
+    ('logic_fib8', 'logic', '/no_think\nReply with ONLY the 8th Fibonacci number (F1=1, F2=1, F3=2...):', 'int', '21'),
+    ('cs_hex255', 'cs', '/no_think\nWhat is the hexadecimal representation of decimal 255? Reply with ONLY the hex digits:', 'hex', 'ff'),
+    ('code_len', 'code', '/no_think\nIn Python, what does len("flopscout") return? Reply with ONLY the integer:', 'int', '9'),
+    ('fact_tungsten', 'fact', '/no_think\nWhat is the chemical symbol for Tungsten? Reply with ONLY the symbol:', 'text', 'w'),
+    ('fact_portugal', 'fact', '/no_think\nWhat is the capital city of Portugal? Reply with ONLY the city name:', 'text', 'lisbon'),
+    ('cs_http429', 'cs', '/no_think\nWhat HTTP status code means "Too Many Requests"? Reply with ONLY the 3-digit number:', 'int', '429'),
+    ('cs_bits32b', 'cs', '/no_think\nHow many bits are in 32 bytes? Reply with ONLY the integer:', 'int', '256'),
+    ('json_ok', 'json', '/no_think\nReturn valid minified JSON with one key "ok" set to true and nothing else:', 'json', '{"ok":true}'),
+    ('math_2pow10', 'math', '/no_think\nWhat is 2 to the power of 10? Reply with ONLY the integer:', 'int', '1024'),
+    ('logic_prime31', 'logic', '/no_think\nWhat is the prime number immediately after 31? Reply with ONLY the integer:', 'int', '37'),
+    ('cs_chmod644', 'cs', '/no_think\nIn Unix permissions, what octal number equals rw-r--r--? Reply with ONLY 3 digits:', 'int', '644'),
+    ('fact_jupiter', 'fact', '/no_think\nWhich planet in the Solar System has the largest radius? Reply with ONLY its name:', 'text', 'jupiter'),
+    ('cs_https443', 'cs', '/no_think\nWhat is the default HTTPS TCP port number? Reply with ONLY the integer:', 'int', '443'),
 ]
+
+
+def grade_reply(reply: str, kind: str, expected: str, finish_reason: str | None = None) -> int | None:
+    """Strict per-task validator (v2). Returns 1, 0, or None when reply is empty."""
+    raw = (reply or '').strip()
+    if not raw:
+        return None
+    # Strip a complete <think>...</think> preamble if the model emitted one.
+    # Unclosed <think> (e.g. truncated by max_tokens) is NOT stripped and fails.
+    cleaned = re.sub(r'^\s*<think>.*?</think>\s*', '', raw, flags=re.DOTALL).strip()
+    # Strip surrounding markdown code fences or backticks.
+    if cleaned.startswith('```'):
+        cleaned = re.sub(r'^```[a-zA-Z0-9_-]*\s*', '', cleaned)
+        cleaned = re.sub(r'\s*```$', '', cleaned).strip()
+    cleaned = cleaned.strip('`').strip()
+    if kind == 'json':
+        try:
+            parsed = json.loads(cleaned)
+            exp_obj = json.loads(expected)
+            return int(isinstance(parsed, dict) and parsed == exp_obj)
+        except Exception:
+            return 0
+    # Trim surrounding quotes and a single trailing period.
+    cleaned = cleaned.strip('"\'').rstrip('.').strip()
+    if kind == 'int':
+        return int(cleaned == expected)
+    if kind == 'hex':
+        norm = cleaned.lower()
+        if norm.startswith('0x'):
+            norm = norm[2:]
+        return int(norm == expected.lower())
+    if kind == 'text':
+        return int(cleaned.lower() == expected.lower())
+    return int(cleaned.lower() == expected.lower())
 
 UA = {'User-Agent': 'flop-scout/0.8 direct-probe (+https://flopscout.com)'}
 HEX64_RE = re.compile(r'^0x[0-9a-fA-F]{64}$')
@@ -105,6 +141,9 @@ EXTRA_COLUMNS = (
     'leaf_version int',
     'open_s real',
     'task text',
+    'burned_flop real',
+    'task_id text',
+    'validator_v int',
 )
 
 
@@ -116,6 +155,11 @@ def init_schema(con) -> None:
             con.execute(f'alter table direct_probes add column {col}')
         except sqlite3.OperationalError:
             pass
+    try:
+        con.execute('create unique index if not exists direct_probes_channel_uniq ' 
+                    'on direct_probes(channel) where channel is not null')
+    except sqlite3.IntegrityError:
+        pass
 
 
 def db():
@@ -135,8 +179,11 @@ def rpc_up(c: httpx.Client) -> bool:
 
 # Failures that say nothing about the miner: the chain, the RPC or our wallet.
 INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'disconnected from wss',
-                'ECONNREFUSED', 'ETIMEDOUT', 'genesis', 'Insufficient', 'balance', 'nonce', 'Priority is too low',
-                'no live signed offer matches')
+                'ECONNREFUSED', 'ETIMEDOUT', 'genesis', 'Insufficient', 'balance', 'nonce', 'OfferNonceUsed',
+                'Priority is too low', 'no live signed offer matches')
+# Transient miner/offer contention errors: skip this miner and immediately try the next candidate.
+RETRYABLE_ERRORS = INFRA_ERRORS + ('MinerCapacityFullyReserved',)
+MAX_RUN_ATTEMPTS = int(os.getenv('DIRECT_PROBE_MAX_ATTEMPTS', '3'))
 
 
 def balance_flop(c: httpx.Client) -> float:
@@ -320,7 +367,7 @@ def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
     return out
 
 
-def pick(con, cands: list[dict]) -> dict | None:
+def rank_candidates(con, cands: list[dict]) -> list[dict]:
     now = time.time()
     last, failed = {}, set()
     for miner, ts in con.execute('select miner, max(ts) from direct_probes group by miner'):
@@ -329,15 +376,18 @@ def pick(con, cands: list[dict]) -> dict | None:
                                 (now - FAIL_COOLDOWN_S,)):
         failed.add(miner)
     pool = [m for m in cands if m['miner'] not in failed]
-    if not pool:
-        return None
     # Least recently measured first (never-measured miners first of all), so we
     # spread spend evenly across every available miner rather than repeating one.
     pool.sort(key=lambda m: (last.get(m['miner'], 0), 0 if m.get('picked') else 1, m['miner']))
-    return pool[0]
+    return pool
 
 
-def pick_benchmark(con) -> tuple[str, str, str]:
+def pick(con, cands: list[dict]) -> dict | None:
+    pool = rank_candidates(con, cands)
+    return pool[0] if pool else None
+
+
+def pick_benchmark(con) -> tuple[str, str, str, str, str]:
     n = con.execute('select count(*) from direct_probes').fetchone()[0] or 0
     return BENCHMARKS[n % len(BENCHMARKS)]
 
@@ -438,11 +488,21 @@ def cmd_run() -> int:
         # several miners; fall back to higher-minimum miners (e.g. 8 FLOP) when
         # fees are elevated.
         cheap = [x for x in cands if float(x.get('minEscrowFlop') or 0) <= 4.0]
-        m = pick(con, cheap) or pick(con, cands)
-        if not m:
+        ordered = rank_candidates(con, cheap)
+        seen_miners = {x['miner'] for x in ordered}
+        for x in rank_candidates(con, cands):
+            if x['miner'] not in seen_miners:
+                ordered.append(x)
+                seen_miners.add(x['miner'])
+        if not ordered:
             print(f'no eligible miner within {spendable:.2f} FLOP ({len(cands)} ready)')
             return 0
 
+    task_id, task, prompt, val_kind, expect = pick_benchmark(con)
+    attempts = 0
+    for m in ordered:
+        if attempts >= MAX_RUN_ATTEMPTS:
+            break
         min_req = float(m.get('minEscrowFlop') or 0.0)
         escrow = max(min_req, target_escrow)
         # If taking a higher-minimum session leaves a small remainder that won't
@@ -454,54 +514,59 @@ def cmd_run() -> int:
             print(f'balance {bal:.4f} FLOP < {escrow + FEE_RESERVE:.2f} needed; skip until faucet refills')
             return 0
 
-    task, prompt, expect = pick_benchmark(con)
-    print(f"probe {m['miner'][:10]} {m['endpoint']} {m['model']} task={task} escrow={escrow:g} "
-          f"(bal={bal:.3f} spent24h={spent_24h:.2f}/{daily_target:.1f})")
-    res, wall = run_session(m, escrow, prompt)
-    ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
-    msg = f"{res.get('code') or ''} {res.get('message') or ''}"
-    if not ok and not res.get('channel') and any(k in msg for k in INFRA_ERRORS):
-        print(f'infra failure, not recorded: {msg[:200]}')
+        attempts += 1
+        print(f"probe {m['miner'][:10]} {m['endpoint']} {m['model']} task={task}({task_id}) escrow={escrow:g} "
+              f"(bal={bal:.3f} spent24h={spent_24h:.2f}/{daily_target:.1f} attempt={attempts}/{MAX_RUN_ATTEMPTS})")
+        res, wall = run_session(m, escrow, prompt)
+        ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
+        msg = f"{res.get('code') or ''} {res.get('message') or ''}"
+        if not ok and not res.get('channel') and any(k in msg for k in RETRYABLE_ERRORS):
+            print(f'transient/infra failure, trying next candidate: {msg[:200]}')
+            continue
+        reply = (res.get('reply') or '').strip()
+        correct = grade_reply(reply, val_kind, expect, res.get('finish_reason'))
+        chan = res.get('channel')
+        if isinstance(chan, dict):
+            chan = chan.get('id') or chan.get('channelId')
+        if not isinstance(chan, str):
+            chan = None
+
+        inf_ms = res.get('inference_ms')
+        ptok = res.get('prompt_tokens')
+        ctok = int(res.get('completion_tokens') or 0) or None
+        tps = res.get('tok_per_s')
+        gn = res.get('gn')
+        toploc = int(bool(res['toploc'])) if 'toploc' in res and res['toploc'] is not None else None
+        coop = int(bool(res['cooperative'])) if 'cooperative' in res and res['cooperative'] is not None else None
+        leaf_v = res.get('leaf_version')
+        open_s = res.get('open_s')
+        settle_s = res.get('settle_s')
+        paid = res.get('miner_paid_flop')
+        burned = res.get('burned_flop')
+        chain_st = 'settled' if ok and res.get('settle_tx') else None
+
+        con.execute('''insert into direct_probes(
+                       ts, miner, endpoint, model, catalog, escrow_flop, ok, error, reply,
+                       correct, completion_tokens, finish_reason, wall_s, channel, settle_tx, cooperative,
+                       chain_status, miner_paid_flop, settle_s, checked_at,
+                       inference_ms, prompt_tokens, tok_per_s, gn, toploc, leaf_version, open_s, task,
+                       burned_flop, task_id, validator_v)
+                       values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (now, m['miner'], m['endpoint'], m['model'], m['catalog'], escrow, int(ok),
+                     None if ok else f"{res.get('code') or ''} {str(res.get('message') or '')[:240]}".strip(),
+                     reply[:500], correct, ctok, res.get('finish_reason'),
+                     round(float(res.get('wall_s') or wall), 1), chan, res.get('settle_tx'), coop,
+                     chain_st, paid, settle_s, (time.time() if chain_st else None),
+                     inf_ms, ptok, tps, gn, toploc, leaf_v, open_s, task,
+                     burned, task_id, VALIDATOR_VERSION))
+        con.commit()
+        speed_s = f' inf={inf_ms:.0f}ms' if isinstance(inf_ms, (int, float)) else ''
+        tps_s = f' {tps:.1f}tok/s' if isinstance(tps, (int, float)) else ''
+        tl_s = ' TOPLOC' if toploc else ''
+        print(('OK' if ok else 'FAIL'), f'{wall:.0f}s{speed_s}{tps_s}{tl_s}', f'correct={correct}', chan or '',
+              (reply[:80] if ok else res.get('message', ''))[:160])
         return 0
-    reply = (res.get('reply') or '').strip()
-    reply_clean = re.sub(r'\s+', '', reply).lower()
-    correct = int(expect.lower() in reply_clean or expect.lower() in reply.lower()) if reply else None
-    chan = res.get('channel')
-    if isinstance(chan, dict):
-        chan = chan.get('id') or chan.get('channelId')
-    if not isinstance(chan, str):
-        chan = None
-
-    inf_ms = res.get('inference_ms')
-    ptok = res.get('prompt_tokens')
-    ctok = int(res.get('completion_tokens') or 0) or None
-    tps = res.get('tok_per_s')
-    gn = res.get('gn')
-    toploc = int(bool(res['toploc'])) if 'toploc' in res and res['toploc'] is not None else None
-    leaf_v = res.get('leaf_version')
-    open_s = res.get('open_s')
-    settle_s = res.get('settle_s')
-    paid = res.get('miner_paid_flop')
-    chain_st = 'settled' if ok and res.get('settle_tx') else None
-
-    con.execute('''insert into direct_probes(
-                   ts, miner, endpoint, model, catalog, escrow_flop, ok, error, reply,
-                   correct, completion_tokens, finish_reason, wall_s, channel, settle_tx, cooperative,
-                   chain_status, miner_paid_flop, settle_s, checked_at,
-                   inference_ms, prompt_tokens, tok_per_s, gn, toploc, leaf_version, open_s, task)
-                   values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (now, m['miner'], m['endpoint'], m['model'], m['catalog'], escrow, int(ok),
-                 None if ok else f"{res.get('code') or ''} {str(res.get('message') or '')[:240]}".strip(),
-                 reply[:500], correct, ctok, res.get('finish_reason'),
-                 round(float(res.get('wall_s') or wall), 1), chan, res.get('settle_tx'), int(bool(res.get('cooperative'))),
-                 chain_st, paid, settle_s, (time.time() if chain_st else None),
-                 inf_ms, ptok, tps, gn, toploc, leaf_v, open_s, task))
-    con.commit()
-    speed_s = f' inf={inf_ms:.0f}ms' if isinstance(inf_ms, (int, float)) else ''
-    tps_s = f' {tps:.1f}tok/s' if isinstance(tps, (int, float)) else ''
-    tl_s = ' TOPLOC' if toploc else ''
-    print(('OK' if ok else 'FAIL'), f'{wall:.0f}s{speed_s}{tps_s}{tl_s}', f'correct={correct}', chan or '',
-          (reply[:80] if ok else res.get('message', ''))[:160])
+    print(f'all {attempts} candidate attempts hit transient/infra failures; nothing recorded')
     return 0
 
 
@@ -529,12 +594,14 @@ def cmd_reconcile() -> int:
             opened_s = (ch.get('openedAt') or 0) / 1000.0
             status = (ch.get('status') or '').lower()
             if cid and miner and opened_s:
-                row = con.execute(
-                    '''select id from direct_probes where channel is null and miner = ?
-                       and abs(ts - ?) < 900 order by abs(ts - ?) asc limit 1''',
-                    (miner, opened_s, opened_s)).fetchone()
-                if row:
-                    con.execute('update direct_probes set channel = ? where id = ?', (cid, row[0]))
+                already = con.execute('select 1 from direct_probes where channel = ? limit 1', (cid,)).fetchone()
+                if not already:
+                    row = con.execute(
+                        '''select id from direct_probes where channel is null and miner = ?
+                           and abs(ts - ?) < 900 order by abs(ts - ?) asc limit 1''',
+                        (miner, opened_s, opened_s)).fetchone()
+                    if row:
+                        con.execute('update direct_probes set channel = ? where id = ?', (cid, row[0]))
             if cid and status in ('open', 'pending_ack', 'pendingack') and opened_s and (now - opened_s) > 1500:
                 expired_candidates.append(cid)
 
@@ -600,12 +667,18 @@ def summary(con, window_s: int = 30 * 86400) -> dict:
                           sum(coalesce(cooperative, 0)),
                           sum(coalesce(gn, 0)),
                           sum(case when ok=1 then escrow_flop else 0 end),
+                          sum(case when miner_paid_flop is not null then 1 else 0 end),
                           sum(coalesce(miner_paid_flop, 0)),
+                          sum(case when burned_flop is not null then 1 else 0 end),
+                          sum(coalesce(burned_flop, 0)),
                           max(ts)
                           from direct_probes where ts > ? group by miner, model''', (since,)).fetchall()
     miners = []
-    for (m, mo, n, ok, graded, cor, w, s, inf_ms, tps, open_s, tl, coop, gn_sum, esc_sp, paid_sp, last) in rows:
+    for (m, mo, n, ok, graded, cor, w, s, inf_ms, tps, open_s, tl, coop, gn_sum,
+         esc_sp, paid_cnt, paid_sp, burn_cnt, burn_sp, last) in rows:
         ok = ok or 0
+        paid_val = round(paid_sp or 0, 4) if (paid_cnt or 0) > 0 else None
+        burn_val = round(burn_sp or 0, 4) if (burn_cnt or 0) > 0 else None
         miners.append({
             'miner': m, 'model': mo, 'sessions': n, 'ok': ok,
             'graded': graded or 0, 'correct': cor or 0,
@@ -620,7 +693,9 @@ def summary(con, window_s: int = 30 * 86400) -> dict:
             'cooperative_count': coop or 0,
             'total_gn': round(gn_sum) if gn_sum else None,
             'escrow_spent': round(esc_sp or 0, 4),
-            'flop_spent': round(paid_sp or esc_sp or 0, 4),
+            'miner_paid_flop': paid_val,
+            'burned_flop': burn_val,
+            'flop_spent': paid_val,
             'last_at': last,
         })
     miners.sort(key=lambda x: -(x['last_at'] or 0))
@@ -628,12 +703,12 @@ def summary(con, window_s: int = 30 * 86400) -> dict:
     recent = []
     for r in con.execute('''select ts, miner, model, task, escrow_flop, ok, correct, wall_s,
                             inference_ms, tok_per_s, open_s, settle_s, completion_tokens, finish_reason,
-                            toploc, cooperative, gn, channel, settle_tx, chain_status, miner_paid_flop, error
-                            from direct_probes order by ts desc limit 25'''):
+                            toploc, cooperative, gn, channel, settle_tx, chain_status, miner_paid_flop, burned_flop, error
+                            from direct_probes where ts > ? order by ts desc limit 25''', (since,)):
         recent.append(dict(zip(
             ('ts', 'miner', 'model', 'task', 'escrow_flop', 'ok', 'correct', 'wall_s',
              'inference_ms', 'tok_per_s', 'open_s', 'settle_s', 'completion_tokens', 'finish_reason',
-             'toploc', 'cooperative', 'gn', 'channel', 'settle_tx', 'chain_status', 'miner_paid_flop', 'error'), r)))
+             'toploc', 'cooperative', 'gn', 'channel', 'settle_tx', 'chain_status', 'miner_paid_flop', 'burned_flop', 'error'), r)))
 
     tot = con.execute('''select count(*), sum(ok), count(distinct miner),
                          sum(case when correct is not null then 1 else 0 end),
@@ -641,9 +716,14 @@ def summary(con, window_s: int = 30 * 86400) -> dict:
                          avg(case when ok=1 and tok_per_s > 0 then tok_per_s end),
                          avg(case when ok=1 and inference_ms > 0 then inference_ms end),
                          sum(case when ok=1 then escrow_flop else 0 end),
-                         sum(coalesce(miner_paid_flop, 0))
+                         sum(case when miner_paid_flop is not null then 1 else 0 end),
+                         sum(coalesce(miner_paid_flop, 0)),
+                         sum(case when burned_flop is not null then 1 else 0 end),
+                         sum(coalesce(burned_flop, 0))
                          from direct_probes where ts > ?''', (since,)).fetchone()
     graded_tot = tot[3] or 0
+    paid_tot = round(tot[9] or 0, 4) if (tot[8] or 0) > 0 else None
+    burn_tot = round(tot[11] or 0, 4) if (tot[10] or 0) > 0 else None
     return {
         'window_s': window_s,
         'sessions': tot[0] or 0,
@@ -655,12 +735,15 @@ def summary(con, window_s: int = 30 * 86400) -> dict:
         'avg_tok_per_s': round(tot[5], 1) if tot[5] else None,
         'avg_inference_ms': round(tot[6]) if tot[6] else None,
         'escrow_spent': round(tot[7] or 0, 4),
-        'flop_spent': round(tot[8] or tot[7] or 0, 4),
+        'miner_paid_flop': paid_tot,
+        'burned_flop': burn_tot,
+        'reconciled_paid_count': tot[8] or 0,
+        'flop_spent': paid_tot,
         'miners': miners,
         'recent': recent,
         'policy': {'per_day': PER_DAY, 'min_session_flop': MIN_SESSION_FLOP, 'max_session_flop': MAX_SESSION_FLOP,
                    'daily_target_override': DAILY_TARGET_OVERRIDE, 'max_tokens': MAX_TOKENS,
-                   'timeout_s': TIMEOUT_S, 'benchmarks': len(BENCHMARKS),
+                   'timeout_s': TIMEOUT_S, 'benchmarks': len(BENCHMARKS), 'validator_v': VALIDATOR_VERSION,
                    'catalogs': CATALOGS, 'relays': MINER_RELAYS, 'wallet': ADDRESS,
                    'note': 'Direct paid benchmark sessions to named miners, verified by the official FLOP SDK. '
                            'Auto-scales daily spend to consume faucet grants evenly across distinct miners; '

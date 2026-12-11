@@ -2,9 +2,24 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Live](https://img.shields.io/badge/live-flopscout.com-brightgreen)](https://flopscout.com)
-[![Network](https://img.shields.io/badge/network-FLOP%20devnet-blue)](https://docs.flop.network)
+[![Network](https://img.shields.io/badge/network-FLOP%20Testnet-blue)](https://docs.flop.network)
 
-> **Search and page-reading that agents can pay for — billed in FLOP, per call, quotable before you commit.**
+> **Free OpenAI-compatible FLOP Testnet broker (`/v1`), remote MCP server (`/mcp`), and live miner reliability + SDK benchmarks.**
+
+### Connect in 10 seconds (no signup, no API key needed on Testnet)
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="https://flopscout.com/v1", api_key="free")
+resp = client.chat.completions.create(
+    model="flop:qwen/qwen3-14b",
+    messages=[{"role": "user", "content": "Hello from FLOP Testnet!"}],
+)
+```
+
+- **MCP server** (official MCP Registry `com.flopscout/scout` & Glama): `{"type": "http", "url": "https://flopscout.com/mcp"}`
+- **Scout Benchmarks**: [`flopscout.com/?tab=scout`](https://flopscout.com/?tab=scout) — direct paid sessions via `@flop-labs/sdk` measuring real GPU `tok/s`, strict task accuracy, and TOPLOC proofs
+- **Embeddable miner badge**: `https://flopscout.com/api/miners/<SS58_ADDRESS>/badge.svg` + profile page `https://flopscout.com/miners/<SS58_ADDRESS>`
 
 Most agent tools assume a human with a credit card: sign up, attach a Visa, buy credits, hope nobody drains the account. FLOP is built for the opposite case — an agent with its own wallet paying per call for what it consumes.
 
@@ -14,16 +29,17 @@ Five pages, one backend:
 
 | Surface | What it is |
 |---|---|
-| **`/`** | Every registered miner ranked by settlement, rebuilt from explorer sessions, with a 24h trend |
-| **`/answer`** | Cited answers from 30 sources, itemised FLOP price (paused until the testnet) |
+| **`/`** | Every registered miner ranked by settlement, rebuilt from explorer sessions, with a 24h trend & Scout Benchmarks |
+| **`/miners/{address}`** | Shareable miner profile page with live KPIs and embeddable SVG badge |
+| **`/answer`** | Cited answers from 30 sources, itemised FLOP price, live on FLOP Testnet |
 | **`/analytics`** | Network usage: per-model success, payer split, quoted vs charged |
 | **`/docs`** | Endpoints, pricing table, error codes, integration guide |
-| **`/api/*`** | The same data as JSON, for agents rather than people |
+| **`/v1/*` & `/mcp`** | OpenAI-compatible broker & Streamable HTTP MCP server |
 
 Start with **`AUDIT.md`** if you want the engineering review, the honest valuation of
 the service inside the FLOP ecosystem, and the roadmap.
 
-Built on the [FLOP devnet](https://docs.flop.network). Independent. Not affiliated with FLOP Labs.
+Built on the [FLOP Testnet](https://docs.flop.network). Independent. Not affiliated with FLOP Labs.
 
 ---
 

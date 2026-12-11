@@ -133,7 +133,7 @@ function row(m, i) {
   const gpu = m.gpus?.[0] ? esc((m.gpus[0].name || 'GPU').replace('NVIDIA ', '')) + (m.gpus[0].count > 1 ? ` ×${m.gpus[0].count}` : '') : '<span class="c-muted">—</span>';
   return `<tr class="${m.router_rank === 1 ? 'best' : ''}">
     <td class="mono c-muted">${i + 1}</td>
-    <td><span class="mcell">${statusDot(m)}<a class="mono" href="${EXPLORER}/account/${esc(m.address)}" target="_blank" rel="noopener" title="${esc(m.address)}">${esc(short(m.address))}</a>
+    <td><span class="mcell">${statusDot(m)}<a class="mono" href="/miners/${esc(m.address)}" title="${esc(m.address)}">${esc(short(m.address))}</a>
       <button class="copy" data-addr="${esc(m.address)}" type="button" aria-label="Copy address">⧉</button>${scoutBadge(m)}</span></td>
     <td>${regionCell(m)}</td>
     <td>${scoreCell(m)}</td>
@@ -277,22 +277,24 @@ function renderLeader() {
   }
 
   const wallet = b.policy?.wallet || '';
+  const paidTot = b.miner_paid_flop != null ? b.miner_paid_flop.toFixed(2) : '—';
+  const escTot = (b.escrow_spent ?? 0).toFixed(2);
   const kpis = `<div class="kpis bench-kpis">
     <div class="kpi"><b>${b.ok ?? 0}/${b.sessions ?? 0}</b><span>paid sessions</span></div>
     <div class="kpi"><b>${b.unique_miners ?? rows.length}</b><span>miners tested</span></div>
-    <div class="kpi"><b>${b.accuracy != null ? pct(b.accuracy) : '—'}</b><span>benchmark accuracy</span><small>${b.graded ? `${b.correct}/${b.graded} graded` : 'exact check'}</small></div>
+    <div class="kpi"><b>${b.accuracy != null ? pct(b.accuracy) : '—'}</b><span>benchmark accuracy</span><small>${b.graded ? `${b.correct}/${b.graded} graded` : 'strict check'}</small></div>
     <div class="kpi"><b>${b.avg_tok_per_s != null ? b.avg_tok_per_s + ' tok/s' : (b.avg_inference_ms != null ? fmtMs(b.avg_inference_ms) : '—')}</b><span>avg GPU speed</span><small>${b.avg_inference_ms != null ? fmtMs(b.avg_inference_ms) + ' infer' : 'measured via SDK'}</small></div>
-    <div class="kpi"><b>${(b.escrow_spent ?? b.flop_spent ?? 0).toFixed(2)}</b><span>FLOP spent (30d)</span><small>${wallet ? `<a class="mono" href="${EXPLORER}/account/${esc(wallet)}" target="_blank" rel="noopener">${esc(short(wallet))} ↗</a>` : ''}</small></div>
+    <div class="kpi"><b>${paidTot}</b><span>FLOP paid to miners (30d)</span><small>escrow ${escTot} FLOP${wallet ? ` · <a class="mono" href="${EXPLORER}/account/${esc(wallet)}" target="_blank" rel="noopener">${esc(short(wallet))} ↗</a>` : ''}</small></div>
   </div>`;
 
   const minersTable = `<div class="table-wrap"><table class="ltable">
     <thead><tr>
       <th>Miner</th><th>GPU</th><th>Model</th><th>Paid</th>
-      <th>Accuracy ${tip('Exact verification on rotating math, JSON, code and factual prompts.')}</th>
+      <th>Accuracy ${tip('Strict exact verification on rotating math, JSON, code and factual prompts (validator v2).')}</th>
       <th>GPU Speed ${tip('Measured directly from signed miner TurnReceipt (minerDoneMs − minerRecvMs), separate from chain finality.')}</th>
       <th>Infer / Settle ${tip('Pure GPU inference time vs on-chain DA + settlement finality time.')}</th>
       <th>Proof ${tip('TOPLOC cryptographic verification commitment + cooperative settlement.')}</th>
-      <th>Spent</th>
+      <th>Paid / Escrow</th>
     </tr></thead>
     <tbody>${rows.map(m => {
       const gpu = gpuByAddr[m.miner] ? esc(gpuByAddr[m.miner]) : '<span class="c-muted">—</span>';
@@ -304,8 +306,11 @@ function renderLeader() {
       const proof = m.toploc_count > 0
         ? '<span class="sv-badge ok">TOPLOC</span>'
         : (m.cooperative_count > 0 ? '<span class="sv-badge">Coop</span>' : '<span class="c-muted">—</span>');
+      const paidCol = m.miner_paid_flop != null
+        ? `${m.miner_paid_flop.toFixed(2)} <span class="c-muted">/ ${(m.escrow_spent ?? 0).toFixed(2)}</span>`
+        : `<span class="c-muted">— / ${(m.escrow_spent ?? 0).toFixed(2)}</span>`;
       return `<tr>
-        <td><a class="mono" href="${EXPLORER}/account/${esc(m.miner)}" target="_blank" rel="noopener" title="${esc(m.miner)}">${esc(short(m.miner))}</a></td>
+        <td><a class="mono" href="/miners/${esc(m.miner)}" title="${esc(m.miner)}">${esc(short(m.miner))}</a></td>
         <td class="gpu">${gpu}</td>
         <td class="mono">${esc((m.model || '').replace(/^qwen\//, ''))}</td>
         <td class="mono">${m.ok}/${m.sessions}</td>
@@ -313,7 +318,7 @@ function renderLeader() {
         <td>${spd}</td>
         <td>${timing}</td>
         <td>${proof}</td>
-        <td class="mono">${(m.escrow_spent ?? m.flop_spent ?? 0).toFixed(2)}</td>
+        <td class="mono">${paidCol}</td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
 

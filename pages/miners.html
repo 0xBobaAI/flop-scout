@@ -69,3 +69,20 @@
 <section class="panel" id="p-scout" role="tabpanel" hidden>
   <div id="leader"></div>
 </section>
+
+<section class="card" style="margin-top:24px;padding:18px" aria-label="Quick connect">
+  <p class="eyebrow" style="margin:0 0 6px">Connect in 10 seconds · Free FLOP Testnet</p>
+  <h2 style="margin:0 0 8px;font-size:1.05rem">Use Flop Scout as an OpenAI-compatible broker or MCP server</h2>
+  <p class="c-muted" style="margin:0 0 12px;font-size:.9rem">No signup or API key required on Testnet. Point Cursor, Cherry Studio, Cline, or the OpenAI SDK at <code>/v1</code>, or connect any MCP client to <code>/mcp</code>.</p>
+  <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
+    <div>
+      <div class="mono" style="font-size:.8rem;margin-bottom:4px">OpenAI SDK / Cursor / Cherry Studio</div>
+      <pre class="mono" style="margin:0;padding:10px;border-radius:8px;overflow:auto;font-size:.8rem;background:var(--bg-soft,rgba(127,127,127,.08))">base_url = "https://flopscout.com/v1"
+model    = "flop:qwen/qwen3-14b"</pre>
+    </div>
+    <div>
+      <div class="mono" style="font-size:.8rem;margin-bottom:4px">MCP Server (com.flopscout/scout)</div>
+      <pre class="mono" style="margin:0;padding:10px;border-radius:8px;overflow:auto;font-size:.8rem;background:var(--bg-soft,rgba(127,127,127,.08))">{ "type": "http", "url": "https://flopscout.com/mcp" }</pre>
+    </div>
+  </div>
+</section>
