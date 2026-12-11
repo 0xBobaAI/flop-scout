@@ -1,11 +1,11 @@
 [Unit]
-Description=Direct FLOP Testnet benchmark sessions: every 35m (auto-scales spend to faucet budget)
+Description=Direct FLOP Testnet benchmark sessions: every 8m (auto-scales spend up to 1000 FLOP/24h)
 
 [Timer]
-OnBootSec=3min
-OnUnitInactiveSec=35min
-RandomizedDelaySec=240
+OnBootSec=2min
+OnUnitInactiveSec=8min
+RandomizedDelaySec=45
 Persistent=true
 
 [Install]
-WantedBy=timers.target
+WantedBy=[invalid URL]

@@ -1,11 +1,11 @@
 [Unit]
-Description=Claim Testnet FLOP for Scout every 12m (2 polite retries on faucet_busy, respects Retry-After)
+Description=Claim Testnet FLOP for Scout every 5m (async receipt protocol, up to 1000 FLOP/24h)
 
 [Timer]
-OnBootSec=3min
-OnUnitInactiveSec=12min
-RandomizedDelaySec=90
+OnBootSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30
 Persistent=true
 
 [Install]
-WantedBy=timers.target
+WantedBy=[invalid URL]
