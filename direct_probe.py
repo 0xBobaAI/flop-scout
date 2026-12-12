@@ -58,10 +58,10 @@ PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '240'))
 MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '1.8'))
 MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '100.0'))
 DUST_MIN_FLOP = 0.05        # smallest remainder worth burning to empty the wallet
-FEE_RESERVE = 0.12          # keep enough for tx fees even at 4-6x fee multiplier
+FEE_RESERVE = float(os.getenv('DIRECT_PROBE_FEE_RESERVE', '1.0'))  # enough gas for open + settle + timeout refunds even at 20x+ fee multiplier
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
 FAIL_COOLDOWN_S = 30 * 60   # retry a failed miner after 30m
-TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '540'))
+TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '780'))
 
 # Diverse, strictly verifiable short benchmark prompts:
 #   (task_id, category, prompt, validator_kind, expected)
@@ -285,6 +285,7 @@ def _catalog_min_now(c: httpx.Client, cat: str, max_willing: float) -> tuple[flo
             'catalog': cat,
             'via': 'auto',
             'picked': True,
+            'open_fee_flop_now': float(j.get('open_fee_flop_now') or 0.0),
         }
     return None, None
 
@@ -376,9 +377,15 @@ def rank_candidates(con, cands: list[dict]) -> list[dict]:
                                 (now - FAIL_COOLDOWN_S,)):
         failed.add(miner)
     pool = [m for m in cands if m['miner'] not in failed]
-    # Least recently measured first (never-measured miners first of all), so we
-    # spread spend evenly across every available miner rather than repeating one.
-    pool.sort(key=lambda m: (last.get(m['miner'], 0), 0 if m.get('picked') else 1, m['miner']))
+    # Prefer catalog-picked miners (confirmed free_slots > 0 via /api/pick) when
+    # they haven't been probed in the last 20m, then least recently measured
+    # miners so spend spreads across every available miner without hitting
+    # saturated endpoints.
+    def _key(m):
+        l = last.get(m['miner'], 0)
+        fresh_pick = 0 if (m.get('picked') and (now - l) > 1200) else 1
+        return (fresh_pick, l, m['miner'])
+    pool.sort(key=_key)
     return pool
 
 

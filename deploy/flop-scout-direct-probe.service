@@ -12,6 +12,6 @@ Environment=DATA_DIR=/opt/flop-scout/data
 ExecStart=/opt/flop-scout/.venv/bin/python direct_probe.py run
 ExecStartPost=/bin/sleep 20
 ExecStartPost=/opt/flop-scout/.venv/bin/python direct_probe.py reconcile
-TimeoutStartSec=900
+TimeoutStartSec=1080
 StandardOutput=journal
 StandardError=journal

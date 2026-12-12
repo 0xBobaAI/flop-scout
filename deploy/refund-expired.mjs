@@ -3,7 +3,6 @@
 //   node refund-expired.mjs <0x-channel-id> [<0x-channel-id> ...]
 // Outputs a single JSON object on stdout.
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 
 const GENESIS = "0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800";
 const RPC = process.env.FLOP_TESTNET_RPC_URL || "wss://testnet.flop.network";
@@ -18,10 +17,9 @@ if (!ids.length) {
   process.exit(0);
 }
 
-const require = createRequire("/opt/flop-cli/app/node_modules/@flop-labs/cli/package.json");
-const { ApiPromise, WsProvider } = await import(require.resolve("@polkadot/api"));
-const { Keyring } = await import(require.resolve("@polkadot/keyring"));
-const { cryptoWaitReady } = await import(require.resolve("@polkadot/util-crypto"));
+const { ApiPromise, WsProvider } = await import("/opt/flop-cli/app/node_modules/@polkadot/api/index.js");
+const { Keyring } = await import("/opt/flop-cli/app/node_modules/@polkadot/keyring/index.js");
+const { cryptoWaitReady } = await import("/opt/flop-cli/app/node_modules/@polkadot/util-crypto/index.js");
 
 await cryptoWaitReady();
 const ksJson = JSON.parse(readFileSync(KEYSTORE_PATH, "utf8"));
@@ -80,40 +78,64 @@ try {
       continue;
     }
 
-    const txRes = await new Promise((resolve, reject) => {
-      let unsub = null;
-      const timer = setTimeout(() => {
-        if (unsub) unsub();
-        reject(new Error("tx_finalization_timeout"));
-      }, 90_000);
-      call.signAndSend(pair, ({ status, dispatchError, txHash }) => {
-        if (status.isFinalized) {
-          clearTimeout(timer);
-          if (unsub) unsub();
-          if (dispatchError) {
-            let errStr = dispatchError.toString();
-            if (dispatchError.isModule) {
-              const dec = api.registry.findMetaError(dispatchError.asModule);
-              errStr = `${dec.section}.${dec.name}`;
-            }
-            resolve({ ok: false, txHash: txHash.toHex(), error: errStr });
-          } else {
-            resolve({ ok: true, txHash: txHash.toHex() });
-          }
-        }
-      }).then(u => { unsub = u; }).catch(err => {
-        clearTimeout(timer);
-        reject(err);
+    // Check free balance before submitting so low gas never aborts the whole batch.
+    const acct = await api.query.system.account(pair.address);
+    const freeBig = BigInt(acct.data.free.toString());
+    if (freeBig < feeBig) {
+      results.push({
+        channel: cid,
+        action: "insufficient_balance_for_fee",
+        freeFlop: Number((Number(freeBig) / 1e18).toFixed(6)),
+        feeFlop: Number(feeFlop.toFixed(6)),
+        escrowFlop,
       });
-    });
+      continue;
+    }
 
-    results.push({
-      channel: cid,
-      action: txRes.ok ? "refunded" : "dispatch_error",
-      escrowFlop,
-      feeFlop: Number(feeFlop.toFixed(6)),
-      ...txRes,
-    });
+    try {
+      const txRes = await new Promise((resolve, reject) => {
+        let unsub = null;
+        const timer = setTimeout(() => {
+          if (unsub) unsub();
+          reject(new Error("tx_finalization_timeout"));
+        }, 90_000);
+        call.signAndSend(pair, ({ status, dispatchError, txHash }) => {
+          if (status.isFinalized) {
+            clearTimeout(timer);
+            if (unsub) unsub();
+            if (dispatchError) {
+              let errStr = dispatchError.toString();
+              if (dispatchError.isModule) {
+                const dec = api.registry.findMetaError(dispatchError.asModule);
+                errStr = `${dec.section}.${dec.name}`;
+              }
+              resolve({ ok: false, txHash: txHash.toHex(), error: errStr });
+            } else {
+              resolve({ ok: true, txHash: txHash.toHex() });
+            }
+          }
+        }).then(u => { unsub = u; }).catch(err => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+
+      results.push({
+        channel: cid,
+        action: txRes.ok ? "refunded" : "dispatch_error",
+        escrowFlop,
+        feeFlop: Number(feeFlop.toFixed(6)),
+        ...txRes,
+      });
+    } catch (err) {
+      results.push({
+        channel: cid,
+        action: "submit_error",
+        escrowFlop,
+        feeFlop: Number(feeFlop.toFixed(6)),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   console.log(JSON.stringify({ ok: true, finalizedBlock: finBlock, address: pair.address, results }));
