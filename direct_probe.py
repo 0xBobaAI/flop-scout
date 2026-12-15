@@ -62,6 +62,7 @@ FEE_RESERVE = float(os.getenv('DIRECT_PROBE_FEE_RESERVE', '1.0'))  # enough gas 
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
 FAIL_COOLDOWN_S = 30 * 60   # retry a failed miner after 30m
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '780'))
+MAX_FEE_MULTIPLIER = float(os.getenv('DIRECT_PROBE_MAX_FEE_MULT', '48.0'))  # SDK refuses >= 50x
 
 # Diverse, strictly verifiable short benchmark prompts:
 #   (task_id, category, prompt, validator_kind, expected)
@@ -256,24 +257,25 @@ def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float
     return daily_target, round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
 
 
-def _catalog_min_now(c: httpx.Client, cat: str, max_willing: float) -> tuple[float | None, dict | None]:
+def _catalog_min_now(c: httpx.Client, cat: str, max_willing: float) -> tuple[float | None, dict | None, float | None]:
     """Query `/api/pick?flop=<max_willing>` if the catalog exposes it."""
     try:
         r = c.get(f'{cat}/api/pick', params={'flop': f'{max_willing:g}'}, timeout=15)
         if r.status_code == 404:
-            return None, None
+            return None, None, None
         j = r.json()
     except Exception:
-        return None, None
+        return None, None, None
     if not isinstance(j, dict):
-        return None, None
+        return None, None, None
+    mult = j.get('fee_multiplier')
+    fee_mult = float(mult) if isinstance(mult, (int, float)) else None
     if j.get('error') or j.get('min_flop_now') is not None:
         mn = float(j.get('min_flop_now') or 999999)
-        mult = j.get('fee_multiplier')
         print(f"catalog {cat} fee gate: min_flop_now={mn:g}"
-              + (f" (fee_multiplier={mult:.2f}x)" if isinstance(mult, (int, float)) else '')
+              + (f" (fee_multiplier={fee_mult:.2f}x)" if fee_mult is not None else '')
               + f" — {j.get('error') or 'above budget'}")
-        return mn, None
+        return mn, None, fee_mult
     if j.get('miner') and str(j.get('endpoint') or '').startswith('https://'):
         mn = float(j.get('min_escrow_flop') or max_willing)
         return mn, {
@@ -286,8 +288,8 @@ def _catalog_min_now(c: httpx.Client, cat: str, max_willing: float) -> tuple[flo
             'via': 'auto',
             'picked': True,
             'open_fee_flop_now': float(j.get('open_fee_flop_now') or 0.0),
-        }
-    return None, None
+        }, fee_mult
+    return None, None, fee_mult
 
 
 def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
@@ -296,7 +298,10 @@ def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
 
     # 1. External operator catalogs (e.g. tensormesh: 40 miners, fee-gated via /api/pick).
     for cat in CATALOGS:
-        min_now, picked = _catalog_min_now(c, cat, cap)
+        min_now, picked, fee_mult = _catalog_min_now(c, cat, cap)
+        if fee_mult is not None and fee_mult >= MAX_FEE_MULTIPLIER:
+            print(f'chain fee multiplier {fee_mult:.2f}x >= {MAX_FEE_MULTIPLIER:g}x ceiling; skipping probe without cooldown')
+            return []
         if min_now is not None and min_now > cap:
             continue
         added = 0

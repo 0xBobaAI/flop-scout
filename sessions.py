@@ -31,8 +31,8 @@ import time
 import httpx
 
 from netcfg import EXPLORER_API
-RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '30'))
-OPEN_RETENTION_DAYS = int(os.getenv('SESSION_OPEN_RETENTION_DAYS', '14'))
+RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '7'))
+OPEN_RETENTION_DAYS = int(os.getenv('SESSION_OPEN_RETENTION_DAYS', '7'))
 PAGE = 100                 # the explorer caps limit at 100
 SETTLED = 'settled'
 TIMEDOUT = 'timedout'
@@ -219,6 +219,11 @@ def prune_old(db, lock, keep_days: int = RETENTION_DAYS, keep_open_days: int = O
                 "delete from sessions where opened_at < ? and status in ('open', 'settling')",
                 (now - keep_open_days * 86400,)).rowcount or 0
         db.commit()
+        if total > 0:
+            try:
+                db.execute('pragma incremental_vacuum(5000)')
+            except Exception:
+                pass
     return total
 
 

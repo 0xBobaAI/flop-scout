@@ -980,6 +980,7 @@ _miners_lock = asyncio.Lock()
 # it and neither can afford a 15-25s round trip per request on a 1 vCPU box.
 
 _SNAP_EVERY = 900   # write a reliability snapshot at most every 15 minutes
+RELIABILITY_RETENTION_DAYS = int(os.getenv('RELIABILITY_RETENTION_DAYS', '3'))
 
 
 def persist_chain(rows: list) -> None:
@@ -994,7 +995,7 @@ def persist_chain(rows: list) -> None:
         if now - last < _SNAP_EVERY:
             return
         db.executemany('insert into reliability(ts,miner,settled,timeout,volume_gn) values (?,?,?,?,?)', clean)
-        db.execute('delete from reliability where ts < ?', (now - 30 * 86400,))
+        db.execute('delete from reliability where ts < ?', (now - RELIABILITY_RETENTION_DAYS * 86400,))
         db.commit()
 
 

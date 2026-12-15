@@ -41,6 +41,8 @@ STATE = Path(os.getenv('DATA_DIR') or Path(__file__).parent / 'data') / 'testnet
 UA = {'User-Agent': 'flop-scout/0.8 (+https://flopscout.com)'}
 RECEIPT_RE = re.compile(r'^0x[0-9a-f]{32}$')
 POLL_BUDGET_S = float(os.getenv('FAUCET_POLL_BUDGET_S', '95'))
+RECEIPT_STALE_S = float(os.getenv('FAUCET_RECEIPT_STALE_S', '7200'))   # drop stuck receipt after 2h -> reconcile nonce
+NONCE_STALE_S = float(os.getenv('FAUCET_NONCE_STALE_S', '43200'))      # drop stuck nonce after 12h -> fresh nonce
 
 # Server-side refusals where nothing was paid and a NEW nonce should be used next time.
 NOTHING_PAID_REASONS = {
@@ -196,17 +198,34 @@ def main() -> int:
 
         # If a previous run left an in-flight async receipt, finish polling it first.
         if st.get('receipt') and st.get('nonce'):
+            age_s = now - float(st.get('sent_at') or 0)
             outcome = _poll_receipt(c, st['receipt'], st['nonce'], prev_min_nonce, kp.ss58_address)
             if outcome == 'paid':
                 return 0
             if outcome == 'pending':
-                print(f'receipt {st["receipt"][:12]}… still pending; will poll again next run')
-                return 0
-            if outcome == 'failed_unpaid':
+                if age_s > NONCE_STALE_S:
+                    print(f'receipt {st["receipt"][:12]}… stuck for {age_s / 3600:.1f}h (> {NONCE_STALE_S / 3600:g}h); clearing stale receipt+nonce')
+                    st = {'last_nonce': prev_min_nonce}
+                    save_state(st)
+                elif age_s > RECEIPT_STALE_S:
+                    print(f'receipt {st["receipt"][:12]}… stuck for {age_s / 3600:.1f}h (> {RECEIPT_STALE_S / 3600:g}h); dropping receipt to reconcile nonce')
+                    st.pop('receipt', None)
+                    save_state(st)
+                else:
+                    print(f'receipt {st["receipt"][:12]}… still pending; will poll again next run')
+                    return 0
+            elif outcome == 'failed_unpaid':
                 st = load_state()
             else:
                 # Receipt expired/404; drop receipt and reconcile the saved nonce once.
                 st.pop('receipt', None)
+                save_state(st)
+
+        if st.get('nonce') and not st.get('receipt'):
+            age_s = now - float(st.get('sent_at') or 0)
+            if age_s > NONCE_STALE_S:
+                print(f'saved nonce {st["nonce"]} stuck for {age_s / 3600:.1f}h; clearing for fresh nonce')
+                st = {'last_nonce': prev_min_nonce}
                 save_state(st)
 
         lim = c.get(f'{FAUCET}/limits').json()
