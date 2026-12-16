@@ -40,7 +40,10 @@ DB = DATA / 'log.db'
 CLI_HOME = Path(os.getenv('FLOP_CLI_HOME', '/opt/flop-cli'))
 WRAPPER = CLI_HOME / 'run-session.sh'
 REFUND_WRAPPER = CLI_HOME / 'run-refund.sh'
+UPGRADE_WRAPPER = CLI_HOME / 'upgrade-sdk.sh'
 CLI_USER = os.getenv('FLOP_CLI_USER', 'flopcli')
+SDK_UPGRADE_STATE = DATA / 'sdk_upgrade.json'
+SDK_UPGRADE_COOLDOWN_S = int(os.getenv('DIRECT_PROBE_SDK_UPGRADE_COOLDOWN_S', '1800'))
 
 ADDRESS = os.getenv('SCOUT_TESTNET_ADDRESS', '5E7RcWCsFXe7SC2nVJebJDEy18wXmL3ktY2CFttofbCJJBHS')
 RPC = os.getenv('FLOP_TESTNET_RPC_URL', 'https://testnet.flop.network')
@@ -193,6 +196,7 @@ INFRA_ERRORS = ('WebSocket is not connected', 'Unable to initialize the API', 'd
                 'Priority is too low', 'no live signed offer matches')
 # Transient miner/offer contention errors: skip this miner and immediately try the next candidate.
 RETRYABLE_ERRORS = INFRA_ERRORS + ('MinerCapacityFullyReserved',)
+SPEC_VERSION_ERROR = 'Unsupported runtime spec version'
 MAX_RUN_ATTEMPTS = int(os.getenv('DIRECT_PROBE_MAX_ATTEMPTS', '3'))
 
 
@@ -458,6 +462,64 @@ def refund_channels(channel_ids: list[str]) -> list[dict]:
     return []
 
 
+def maybe_upgrade_sdk(reason_msg: str) -> bool:
+    """Auto-upgrade @flop-labs/sdk when Testnet bumps runtime specVersion.
+
+    Returns True only when a newer SDK was actually installed and the caller
+    should immediately retry the probe. Respects a cooldown so we don't hit
+    npm on every 8-minute timer tick before a new SDK is published.
+    """
+    if not UPGRADE_WRAPPER.exists():
+        print(f'SDK spec mismatch ({reason_msg[:120]}); {UPGRADE_WRAPPER} not installed')
+        return False
+    now = time.time()
+    try:
+        st = json.loads(SDK_UPGRADE_STATE.read_text())
+    except (OSError, ValueError):
+        st = {}
+    last_try = float(st.get('checked_at') or 0)
+    if now - last_try < SDK_UPGRADE_COOLDOWN_S:
+        left_m = int((SDK_UPGRADE_COOLDOWN_S - (now - last_try)) // 60) + 1
+        print(f'SDK spec mismatch ({reason_msg[:100]}); already checked npm recently, next check in ~{left_m}m')
+        return False
+
+    print(f'SDK spec mismatch detected ({reason_msg[:120]}); running {UPGRADE_WRAPPER}...')
+    cmd = ['sudo', '-n', '-u', CLI_USER, str(UPGRADE_WRAPPER)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=str(CLI_HOME))
+        out, err = p.stdout.strip(), p.stderr.strip()
+    except subprocess.TimeoutExpired:
+        SDK_UPGRADE_STATE.write_text(json.dumps({'checked_at': now, 'ok': False, 'error': 'timeout'}))
+        print('SDK auto-upgrade timed out after 240s')
+        return False
+
+    res = None
+    for blob in (out, err):
+        for line in reversed(blob.splitlines()):
+            line = line.strip()
+            if line.startswith('{') and line.endswith('}'):
+                try:
+                    j = json.loads(line)
+                    if isinstance(j, dict):
+                        res = j
+                        break
+                except ValueError:
+                    pass
+        if res:
+            break
+
+    SDK_UPGRADE_STATE.write_text(json.dumps({'checked_at': now, 'rc': p.returncode, 'result': res}))
+    if res and res.get('ok') and res.get('changed'):
+        print(f"SDK auto-upgraded: @flop-labs/sdk {res.get('from_sdk')} -> {res.get('sdk')}, "
+              f"@flop-labs/cli {res.get('from_cli')} -> {res.get('cli')}; retrying probe")
+        return True
+    if res and res.get('ok') and not res.get('changed'):
+        print(f"SDK already at latest npm version ({res.get('sdk')}); waiting for new release")
+        return False
+    print(f'SDK auto-upgrade failed (rc={p.returncode}): {(err or out)[-240:]}')
+    return False
+
+
 def cmd_run() -> int:
     lock_f = open(DATA / 'direct_probe.lock', 'w')
     try:
@@ -534,6 +596,16 @@ def cmd_run() -> int:
         res, wall = run_session(m, escrow, prompt)
         ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
         msg = f"{res.get('code') or ''} {res.get('message') or ''}"
+        if not ok and not res.get('channel') and SPEC_VERSION_ERROR in msg:
+            if maybe_upgrade_sdk(msg):
+                res, wall = run_session(m, escrow, prompt)
+                ok = res.get('ok', True) is not False and isinstance(res.get('channel'), str) and int(res.get('verified_turns') or 0) >= 1
+                msg = f"{res.get('code') or ''} {res.get('message') or ''}"
+                if not ok and not res.get('channel') and SPEC_VERSION_ERROR in msg:
+                    print('SDK still does not support this runtime specVersion after upgrade; skipping without recording failure')
+                    return 0
+            else:
+                return 0
         if not ok and not res.get('channel') and any(k in msg for k in RETRYABLE_ERRORS):
             print(f'transient/infra failure, trying next candidate: {msg[:200]}')
             continue
