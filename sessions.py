@@ -221,7 +221,7 @@ def prune_old(db, lock, keep_days: int = RETENTION_DAYS, keep_open_days: int = O
         db.commit()
         if total > 0:
             try:
-                db.execute('pragma incremental_vacuum(5000)')
+                db.execute('pragma incremental_vacuum(5000)').fetchall()
             except Exception:
                 pass
     return total
