@@ -61,11 +61,11 @@ PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '240'))
 MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '1.8'))
 MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '100.0'))
 DUST_MIN_FLOP = 0.05        # smallest remainder worth burning to empty the wallet
-FEE_RESERVE = float(os.getenv('DIRECT_PROBE_FEE_RESERVE', '1.0'))  # enough gas for open + settle + timeout refunds even at 20x+ fee multiplier
+FEE_RESERVE = float(os.getenv('DIRECT_PROBE_FEE_RESERVE', '2.5'))  # enough gas for open + settle + timeout refunds even at 110x+ fee multiplier
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
 FAIL_COOLDOWN_S = 30 * 60   # retry a failed miner after 30m
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '780'))
-MAX_FEE_MULTIPLIER = float(os.getenv('DIRECT_PROBE_MAX_FEE_MULT', '48.0'))  # SDK refuses >= 50x
+MAX_FEE_MULTIPLIER = float(os.getenv('DIRECT_PROBE_MAX_FEE_MULT', '150.0'))  # Testnet routinely spikes to ~110x (~0.8 FLOP open fee)
 
 # Diverse, strictly verifiable short benchmark prompts:
 #   (task_id, category, prompt, validator_kind, expected)
@@ -414,7 +414,8 @@ def run_session(m: dict, escrow: float, prompt: str) -> tuple[dict, float]:
     via = m.get('via') or 'auto'
     cmd = ['sudo', '-n', '-u', CLI_USER, str(WRAPPER), m['catalog'],
            '--via', via, '--max-flop', f'{escrow:g}', '--max-tokens', str(MAX_TOKENS),
-           '--max-duration', '1200', '--miner', m['miner'], '--endpoint', m['endpoint'],
+           '--max-duration', '1200', '--max-fee-multiplier', f'{MAX_FEE_MULTIPLIER:g}',
+           '--miner', m['miner'], '--endpoint', m['endpoint'],
            '--model', m['model'], '--prompt', prompt]
     t0 = time.time()
     try:

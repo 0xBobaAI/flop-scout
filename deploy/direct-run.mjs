@@ -51,6 +51,9 @@ const indexerUrl = args.indexer || process.env.FLOP_INDEXER_URL || "https://mail
 const maxTokens = Number(args["max-tokens"] || 220);
 const maxDurationSeconds = Number(args["max-duration"] || 1200);
 const maxFlop = flopToRawBigInt(args["max-flop"] || "0.05");
+const maxFeeMultiplierRaw = args["max-fee-multiplier"] !== undefined
+  ? flopToRawBigInt(args["max-fee-multiplier"])
+  : undefined;
 
 // Handle relay endpoints (https://chat.flop.network/api/miner-session/<MINER>)
 // by keeping endpoint canonical (https://chat.flop.network) for signature paths
@@ -117,6 +120,7 @@ try {
     maxFlop,
     maxTokens,
     maxDurationSeconds,
+    ...(maxFeeMultiplierRaw !== undefined ? { maxFeeMultiplierRaw } : {}),
     via,
     endpoint,
     indexerUrl,

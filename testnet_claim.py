@@ -36,7 +36,7 @@ WALLET = os.getenv('FLOP_TESTNET_WALLET', '/etc/flop-scout-testnet-wallet.json')
 FAUCET = os.getenv('FLOP_TESTNET_FAUCET_URL', 'https://faucet.flop.network').rstrip('/')
 GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800'
 EXPLORER_API = os.getenv('FLOP_TESTNET_EXPLORER_API', 'https://testnet.flopscan.io/api').rstrip('/')
-CLAIM_BELOW_FLOP = float(os.getenv('FAUCET_CLAIM_BELOW_FLOP', '2.5'))
+CLAIM_BELOW_FLOP = float(os.getenv('FAUCET_CLAIM_BELOW_FLOP', '3.5'))
 STATE = Path(os.getenv('DATA_DIR') or Path(__file__).parent / 'data') / 'testnet_claim.json'
 UA = {'User-Agent': 'flop-scout/0.8 (+https://flopscout.com)'}
 RECEIPT_RE = re.compile(r'^0x[0-9a-f]{32}$')
@@ -173,6 +173,28 @@ def _poll_receipt(c: httpx.Client, receipt: str, nonce: str, prev_min_nonce: int
     return 'pending'
 
 
+def _wallet_balance_flop(c: httpx.Client, addr: str) -> float | None:
+    """Read free Testnet FLOP from local Scout cache first, then public indexers."""
+    try:
+        r = c.get(f'http://127.0.0.1:8787/api/wallet/{addr}/balance', params={'network': 'testnet'}, timeout=12)
+        if r.status_code == 200:
+            j = r.json()
+            if j.get('free_flop') is not None:
+                return float(j['free_flop'])
+    except Exception:
+        pass
+    for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
+        try:
+            r = c.get(f'{base}/accounts/{addr}', timeout=12)
+            if r.status_code == 200:
+                bal_raw = r.json().get('balance')
+                if bal_raw is not None and str(bal_raw).isdigit():
+                    return int(bal_raw) / 1e18
+        except Exception:
+            continue
+    return None
+
+
 def main() -> int:
     w = json.load(open(WALLET))
     kp = Keypair.create_from_mnemonic(w['mnemonic'], ss58_format=42)
@@ -242,16 +264,13 @@ def main() -> int:
         # grant has been spent down below CLAIM_BELOW_FLOP so every IP grant
         # captures the full 2x compounding multiplier instead of a partial refill.
         if CLAIM_BELOW_FLOP > 0 and not st.get('nonce'):
-            try:
-                acc = c.get(f'{EXPLORER_API}/accounts/{kp.ss58_address}', timeout=12).json()
-                bal_raw = acc.get('balance')
-                if bal_raw is not None and str(bal_raw).isdigit():
-                    bal_flop = int(bal_raw) / 1e18
-                    if bal_flop > CLAIM_BELOW_FLOP:
-                        print(f'balance {bal_flop:.3f} FLOP > {CLAIM_BELOW_FLOP:g} — waiting for direct_probe to finish spending before next 2x refill')
-                        return 0
-            except Exception:
-                pass
+            bal_flop = _wallet_balance_flop(c, kp.ss58_address)
+            if bal_flop is None:
+                print('wallet balance check failed (all sources); skipping claim to protect IP grant')
+                return 0
+            if bal_flop > CLAIM_BELOW_FLOP:
+                print(f'balance {bal_flop:.3f} FLOP > {CLAIM_BELOW_FLOP:g} — waiting for direct_probe to finish spending before next 2x refill')
+                return 0
 
         # Up to 3 polite attempts when the claim queue is momentarily full (503 faucet_busy).
         for attempt in range(3):

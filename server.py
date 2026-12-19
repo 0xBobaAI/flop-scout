@@ -980,7 +980,7 @@ _miners_lock = asyncio.Lock()
 # it and neither can afford a 15-25s round trip per request on a 1 vCPU box.
 
 _SNAP_EVERY = 900   # write a reliability snapshot at most every 15 minutes
-RELIABILITY_RETENTION_DAYS = int(os.getenv('RELIABILITY_RETENTION_DAYS', '3'))
+RELIABILITY_RETENTION_DAYS = int(os.getenv('RELIABILITY_RETENTION_DAYS', '2'))
 
 
 def persist_chain(rows: list) -> None:

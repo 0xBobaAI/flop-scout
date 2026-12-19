@@ -31,8 +31,8 @@ import time
 import httpx
 
 from netcfg import EXPLORER_API
-RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '7'))
-OPEN_RETENTION_DAYS = int(os.getenv('SESSION_OPEN_RETENTION_DAYS', '7'))
+RETENTION_DAYS = int(os.getenv('SESSION_RETENTION_DAYS', '3'))
+OPEN_RETENTION_DAYS = int(os.getenv('SESSION_OPEN_RETENTION_DAYS', '3'))
 PAGE = 100                 # the explorer caps limit at 100
 SETTLED = 'settled'
 TIMEDOUT = 'timedout'
@@ -237,21 +237,30 @@ async def backfill(c, db, lock, pages: int = 25) -> dict:
     done = _state(db, lock, 'backfill_done') == '1'
     if done:
         return {'done': True}
+    cutoff = time.time() - RETENTION_DAYS * 86400 if RETENTION_DAYS > 0 else 0
     got = 0
     for _ in range(pages):
         j = await _page(c, off)
         data = j.get('data') or []
-        got += _upsert(db, lock, data)
-        off += PAGE
-        _set_state(db, lock, 'backfill_offset', off)
-        # The walk is gap-free (new sessions push older ones to higher offsets,
-        # so a later page overlaps rather than skips), which makes the oldest
-        # session it has reached the start of the unbroken history.
-        if data:
+        if cutoff and data:
+            fresh = [x for x in data if ((x.get('openedAt') or 0) / 1000) >= cutoff]
+            got += _upsert(db, lock, fresh)
             oldest = min((x.get('openedAt') or 0) / 1000 for x in data)
             prev = float(_state(db, lock, 'walk_oldest', 0) or 0)
             if oldest and (not prev or oldest < prev):
                 _set_state(db, lock, 'walk_oldest', oldest)
+            if oldest and oldest < cutoff:
+                _set_state(db, lock, 'backfill_done', '1')
+                return {'done': True, 'fetched': got, 'stopped_at_retention': True}
+        else:
+            got += _upsert(db, lock, data)
+            if data:
+                oldest = min((x.get('openedAt') or 0) / 1000 for x in data)
+                prev = float(_state(db, lock, 'walk_oldest', 0) or 0)
+                if oldest and (not prev or oldest < prev):
+                    _set_state(db, lock, 'walk_oldest', oldest)
+        off += PAGE
+        _set_state(db, lock, 'backfill_offset', off)
         if not data or not j.get('pagination', {}).get('hasMore'):
             _set_state(db, lock, 'backfill_done', '1')
             return {'done': True, 'fetched': got}
