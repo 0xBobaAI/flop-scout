@@ -55,14 +55,20 @@ MINER_RELAYS = [u.strip().rstrip('/') for u in
                 os.getenv('DIRECT_PROBE_RELAYS', 'https://chat.flop.network').split(',') if u.strip()]
 MAILBOX_URL = os.getenv('FLOP_TESTNET_MAILBOX_URL', 'https://mailbox.testnet.flop.network').rstrip('/')
 
-# Spending / scaling controls (0 = auto-scale from live wallet balance)
+# Spending / scaling controls (tariff-aware: runtime 1.14.57 caps vouchers at 20 FLOP / 1B G_n)
+VOUCHER_FLOP_PER_GN = 2e-8
 DAILY_TARGET_OVERRIDE = float(os.getenv('DIRECT_PROBE_DAILY_TARGET_FLOP', '0'))
 PER_DAY = int(os.getenv('DIRECT_PROBE_PER_DAY', '240'))
-MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '1.8'))
-MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '100.0'))
+MIN_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MIN_FLOP', '0.60'))   # > 0.50 FLOP refill threshold, covers up to 30M G_n
+MAX_SESSION_FLOP = float(os.getenv('DIRECT_PROBE_MAX_FLOP', '2.50'))   # never overpay escrow above tariff
 DUST_MIN_FLOP = 0.05        # smallest remainder worth burning to empty the wallet
 FEE_RESERVE = float(os.getenv('DIRECT_PROBE_FEE_RESERVE', '2.5'))  # enough gas for open + settle + timeout refunds even at 110x+ fee multiplier
 MAX_TOKENS = int(os.getenv('DIRECT_PROBE_MAX_TOKENS', '220'))
+PROBE_TURNS = int(os.getenv('DIRECT_PROBE_TURNS', '6'))
+PROBE_CONTEXT_TOKENS = int(os.getenv('DIRECT_PROBE_CONTEXT_TOKENS', '10000'))
+PROBE_WORK_MAX_TOKENS = int(os.getenv('DIRECT_PROBE_WORK_MAX_TOKENS', '420'))
+PROBE_TURN_BUDGET_S = int(os.getenv('DIRECT_PROBE_TURN_BUDGET_S', '300'))
+PROBE_MAX_SETTLE_WAIT_S = int(os.getenv('DIRECT_PROBE_MAX_SETTLE_WAIT_S', '360'))
 FAIL_COOLDOWN_S = 30 * 60   # retry a failed miner after 30m
 TIMEOUT_S = int(os.getenv('DIRECT_PROBE_TIMEOUT_S', '780'))
 MAX_FEE_MULTIPLIER = float(os.getenv('DIRECT_PROBE_MAX_FEE_MULT', '150.0'))  # Testnet routinely spikes to ~110x (~0.8 FLOP open fee)
@@ -148,6 +154,8 @@ EXTRA_COLUMNS = (
     'burned_flop real',
     'task_id text',
     'validator_v int',
+    'turns int',
+    'voucher_est real',
 )
 
 
@@ -245,18 +253,14 @@ def compute_spend_plan(spendable: float, spent_24h: float) -> tuple[float, float
     if room < DUST_MIN_FLOP:
         return daily_target, 0.0
 
-    if room <= MIN_SESSION_FLOP + 0.6:
-        # Close out the remainder cleanly in one session so no dust sits idle.
+    # Under the 20 FLOP / 1B G_n voucher tariff (runtime 1.14.57), overpaying
+    # escrow yields zero extra vouchers. Keep each session at MIN_SESSION_FLOP
+    # (just above the 0.50 FLOP refill floor) so a 100 FLOP/24h budget funds
+    # ~50-65 high-G_n multi-turn sessions instead of 4-5 overpaid ones.
+    if room <= MIN_SESSION_FLOP * 1.5:
         escrow = round(room, 3)
-    elif room <= 15.0:
-        # Spread ~10 FLOP grant across ~3 diverse miners (~3.3 FLOP each).
-        escrow = round(min(4.0, max(MIN_SESSION_FLOP, room / 3.0)), 2)
-    elif room <= 80.0:
-        # Spread 15-80 FLOP across ~4 diverse miners (5-15 FLOP each).
-        escrow = round(min(15.0, max(5.0, room / 4.0)), 2)
     else:
-        # Large compounded balance (>80 FLOP): spread across ~5 miners up to MAX_SESSION_FLOP.
-        escrow = round(min(MAX_SESSION_FLOP, max(15.0, room / 5.0)), 2)
+        escrow = MIN_SESSION_FLOP
 
     return daily_target, round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
 
@@ -315,12 +319,13 @@ def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
             for m in r.json().get('data', []):
                 if not m.get('ready') or not m.get('endpoint', '').startswith('https://'):
                     continue
-                req_min = max(float(m.get('minEscrowFlop') or 99), float(min_now or 0))
+                req_min = max(float(m.get('recommendedEscrowFlop') or m.get('minEscrowFlop') or 99), float(min_now or 0))
                 if req_min > cap:
                     continue
                 out.append({
                     **m,
                     'minEscrowFlop': req_min,
+                    'acceptingNow': bool(m.get('acceptingNow')),
                     'catalog': cat,
                     'via': 'auto',
                     'picked': bool(picked and picked['miner'] == m.get('miner')),
@@ -377,6 +382,11 @@ def candidates(c: httpx.Client, max_willing: float) -> list[dict]:
     return out
 
 
+def _model_size_b(model: str | None) -> float:
+    m = re.search(r'(\d+(?:\.\d+)?)b\b', (model or '').lower())
+    return float(m.group(1)) if m else 0.0
+
+
 def rank_candidates(con, cands: list[dict]) -> list[dict]:
     now = time.time()
     last, failed = {}, set()
@@ -386,14 +396,13 @@ def rank_candidates(con, cands: list[dict]) -> list[dict]:
                                 (now - FAIL_COOLDOWN_S,)):
         failed.add(miner)
     pool = [m for m in cands if m['miner'] not in failed]
-    # Prefer catalog-picked miners (confirmed free_slots > 0 via /api/pick) when
-    # they haven't been probed in the last 20m, then least recently measured
-    # miners so spend spreads across every available miner without hitting
-    # saturated endpoints.
+    # Prioritize larger models (higher G_n/token -> higher voucher yield),
+    # then catalog-picked / acceptingNow miners with confirmed free slots,
+    # then least recently measured miners to spread benchmarks evenly.
     def _key(m):
         l = last.get(m['miner'], 0)
-        fresh_pick = 0 if (m.get('picked') and (now - l) > 1200) else 1
-        return (fresh_pick, l, m['miner'])
+        fresh_pick = 0 if ((m.get('picked') or m.get('acceptingNow')) and (now - l) > 1200) else 1
+        return (-_model_size_b(m.get('model')), fresh_pick, l, m['miner'])
     pool.sort(key=_key)
     return pool
 
@@ -415,6 +424,10 @@ def run_session(m: dict, escrow: float, prompt: str) -> tuple[dict, float]:
     cmd = ['sudo', '-n', '-u', CLI_USER, str(WRAPPER), m['catalog'],
            '--via', via, '--max-flop', f'{escrow:g}', '--max-tokens', str(MAX_TOKENS),
            '--max-duration', '1200', '--max-fee-multiplier', f'{MAX_FEE_MULTIPLIER:g}',
+           '--turns', str(PROBE_TURNS), '--context-tokens', str(PROBE_CONTEXT_TOKENS),
+           '--work-max-tokens', str(PROBE_WORK_MAX_TOKENS),
+           '--turn-budget-s', str(PROBE_TURN_BUDGET_S),
+           '--max-settle-wait-s', str(PROBE_MAX_SETTLE_WAIT_S),
            '--miner', m['miner'], '--endpoint', m['endpoint'],
            '--model', m['model'], '--prompt', prompt]
     t0 = time.time()
@@ -582,9 +595,8 @@ def cmd_run() -> int:
             break
         min_req = float(m.get('minEscrowFlop') or 0.0)
         escrow = max(min_req, target_escrow)
-        # If taking a higher-minimum session leaves a small remainder that won't
-        # reach another session soon, sweep the full spendable balance in one turn.
-        if spendable <= 20.0 and (spendable - escrow) < max(MIN_SESSION_FLOP, min_req * 0.5):
+        # Only sweep a tiny leftover remainder (< MIN_SESSION_FLOP) into the current session.
+        if spendable <= MAX_SESSION_FLOP and (spendable - escrow) < MIN_SESSION_FLOP:
             escrow = spendable
         escrow = round(min(escrow, spendable, MAX_SESSION_FLOP), 4)
         if bal < escrow + FEE_RESERVE:
@@ -630,6 +642,10 @@ def cmd_run() -> int:
         settle_s = res.get('settle_s')
         paid = res.get('miner_paid_flop')
         burned = res.get('burned_flop')
+        turns = int(res.get('verified_turns') or 0) or None
+        voucher_est = res.get('voucher_est')
+        if voucher_est is None and isinstance(gn, (int, float)) and gn > 0:
+            voucher_est = round(min(escrow, float(gn) * VOUCHER_FLOP_PER_GN), 6)
         chain_st = 'settled' if ok and res.get('settle_tx') else None
 
         con.execute('''insert into direct_probes(
@@ -637,20 +653,22 @@ def cmd_run() -> int:
                        correct, completion_tokens, finish_reason, wall_s, channel, settle_tx, cooperative,
                        chain_status, miner_paid_flop, settle_s, checked_at,
                        inference_ms, prompt_tokens, tok_per_s, gn, toploc, leaf_version, open_s, task,
-                       burned_flop, task_id, validator_v)
-                       values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                       burned_flop, task_id, validator_v, turns, voucher_est)
+                       values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (now, m['miner'], m['endpoint'], m['model'], m['catalog'], escrow, int(ok),
                      None if ok else f"{res.get('code') or ''} {str(res.get('message') or '')[:240]}".strip(),
                      reply[:500], correct, ctok, res.get('finish_reason'),
                      round(float(res.get('wall_s') or wall), 1), chan, res.get('settle_tx'), coop,
                      chain_st, paid, settle_s, (time.time() if chain_st else None),
                      inf_ms, ptok, tps, gn, toploc, leaf_v, open_s, task,
-                     burned, task_id, VALIDATOR_VERSION))
+                     burned, task_id, VALIDATOR_VERSION, turns, voucher_est))
         con.commit()
         speed_s = f' inf={inf_ms:.0f}ms' if isinstance(inf_ms, (int, float)) else ''
         tps_s = f' {tps:.1f}tok/s' if isinstance(tps, (int, float)) else ''
         tl_s = ' TOPLOC' if toploc else ''
-        print(('OK' if ok else 'FAIL'), f'{wall:.0f}s{speed_s}{tps_s}{tl_s}', f'correct={correct}', chan or '',
+        gn_s = f' turns={turns} gn={int(gn):,} v≈{voucher_est:.5f}' if isinstance(gn, (int, float)) and gn > 0 else ''
+        stop_s = f' ({res.get("work_stop_reason")})' if res.get('work_stop_reason') else ''
+        print(('OK' if ok else 'FAIL'), f'{wall:.0f}s{speed_s}{tps_s}{tl_s}{gn_s}{stop_s}', f'correct={correct}', chan or '',
               (reply[:80] if ok else res.get('message', ''))[:160])
         return 0
     print(f'all {attempts} candidate attempts hit transient/infra failures; nothing recorded')
@@ -707,10 +725,10 @@ def cmd_reconcile() -> int:
                     print(f"refund {cid[:14]}…: {act} {item.get('error') or ''}".strip())
             con.commit()
 
-        rows = con.execute('''select id, channel from direct_probes where channel is not null
+        rows = con.execute('''select id, channel, escrow_flop, gn from direct_probes where channel is not null
                               and (chain_status is null or chain_status in ('open','settling'))
                               and ts > ?''', (now - 7 * 86400,)).fetchall()
-        for pid, chan in rows:
+        for pid, chan, esc_f, cur_gn in rows:
             for base in (EXPLORER_API, 'https://testnet-reader.flop.network/api'):
                 try:
                     r = c.get(f'{base}/compute-channels/{chan}', timeout=20)
@@ -718,9 +736,11 @@ def cmd_reconcile() -> int:
                         continue
                     j = r.json()
                     settle_s = ((j.get('updatedAt') or 0) - (j.get('openedAt') or 0)) / 1000 if j.get('status') == 'settled' else None
-                    con.execute('update direct_probes set chain_status=?, miner_paid_flop=?, settle_s=?, checked_at=? where id=?',
+                    agg_gn = float(j['aggregateGn']) if j.get('aggregateGn') is not None else cur_gn
+                    v_est = round(min(float(esc_f or 0), agg_gn * VOUCHER_FLOP_PER_GN), 6) if (agg_gn and agg_gn > 0) else None
+                    con.execute('update direct_probes set chain_status=?, miner_paid_flop=?, settle_s=?, gn=coalesce(gn, ?), voucher_est=coalesce(voucher_est, ?), checked_at=? where id=?',
                                 (j.get('status'), int(j.get('minerPaid') or 0) / 1e18 if j.get('minerPaid') is not None else None,
-                                 settle_s, time.time(), pid))
+                                 settle_s, agg_gn, v_est, time.time(), pid))
                     break
                 except Exception as e:
                     print(f'reconcile {chan[:12]} ({base}): {type(e).__name__}')
